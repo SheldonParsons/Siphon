@@ -503,7 +503,7 @@ mod tests {
                 "jq",
                 &["https://api.openai.com/v1".into()],
                 &[("K".into(), "{{confirm_demo_abc123}}".into())],
-                vec![("PATH".into(), "/usr/bin:/bin".into())],
+                sys_path.clone(),
                 None,
             )
             .unwrap();
@@ -519,10 +519,10 @@ mod tests {
         let _ = svc
             .prepare_exec(
                 "cli",
-                "/usr/bin/curl",
+                TEST_CURL,
                 &["https://api.openai.com/v1".into()],
                 &[("K".into(), "{{confirm_demo_abc123}}".into())],
-                vec![("PATH".into(), "/usr/bin:/bin".into())],
+                sys_path.clone(),
                 None,
             )
             .unwrap();
