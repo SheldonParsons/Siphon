@@ -5,6 +5,7 @@ import {
   Braces,
   ChevronDown,
   Clock,
+  FileKey2,
   KeyRound,
   LayoutGrid,
   List,
@@ -61,6 +62,7 @@ const ITEM_NAV: Array<{ id: "all" | Category; label: string }> = [
   { id: "api_key", label: CATEGORIES.api_key.label },
   { id: "token", label: CATEGORIES.token.label },
   { id: "totp", label: CATEGORIES.totp.label },
+  { id: "key_cert", label: CATEGORIES.key_cert.label },
   { id: "infra", label: CATEGORIES.infra.label },
   { id: "kv", label: CATEGORIES.kv.label },
 ];
@@ -78,6 +80,8 @@ function NavIcon({ id }: { id: "all" | Category }) {
       return <Clock className={cls} />;
     case "totp":
       return <Shield className={cls} />;
+    case "key_cert":
+      return <FileKey2 className={cls} />;
     case "infra":
       return <Server className={cls} />;
     case "kv":
@@ -199,6 +203,8 @@ export function App() {
         r.meta.provider ?? "",
         r.meta.host ?? "",
         r.meta.mac_address ?? "",
+        r.meta.key_filename ?? "",
+        r.meta.key_format ?? "",
         r.meta.notes ?? "",
         ...r.meta.allowed_domains,
         ...r.meta.tags,

@@ -9,6 +9,7 @@ import {
   Dices,
   Eye,
   EyeOff,
+  FileKey2,
   HelpCircle,
   KeyRound,
   Lock,
@@ -64,14 +65,31 @@ const TTL_PRESETS = [
   { value: "custom", label: "自定义", secs: 0 },
 ];
 
-const CAT_ORDER: Category[] = [
+const CAT_GRID_PRIMARY: Category[] = [
   "api_key",
   "login",
   "token",
   "totp",
+  "key_cert",
   "infra",
-  "kv",
 ];
+
+const MAX_KEY_BYTES = 256 * 1024;
+const BINARY_KEY_EXTS = new Set(["p12", "pfx", "jks", "keystore", "der", "bin", "kdbx"]);
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function formatBytes(n: number): string {
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
 
 function CatIcon({ cat, className = "size-5" }: { cat: Category; className?: string }) {
   switch (cat) {
@@ -83,6 +101,8 @@ function CatIcon({ cat, className = "size-5" }: { cat: Category; className?: str
       return <Clock className={className} />;
     case "totp":
       return <Shield className={className} />;
+    case "key_cert":
+      return <FileKey2 className={className} />;
     case "infra":
       return <Server className={className} />;
     case "kv":
@@ -140,14 +160,36 @@ export function ItemModal({
   const [totpPeriod, setTotpPeriod] = useState(sec?.totp?.period ?? 30);
   const [qrStatus, setQrStatus] = useState<string | null>(null);
 
-  // KV / custom fields
-  const [customFields, setCustomFields] = useState<CustomField[]>(
-    sec?.custom_fields?.length
-      ? sec.custom_fields
-      : rec?.category === "kv"
-        ? [{ key: "", value: "", is_secret: true }]
-        : []
+  // Key & Certificate fields
+  const [keyFilename, setKeyFilename] = useState(rec?.meta.key_filename ?? "");
+  const [isBinaryKey, setIsBinaryKey] = useState(Boolean(rec?.meta.is_binary));
+  const [keyByteSize, setKeyByteSize] = useState(
+    rec?.meta.key_bytes ?? (sec?.primary ? new TextEncoder().encode(sec.primary).length : 0)
   );
+  const [publicKey, setPublicKey] = useState(rec?.meta.public_key ?? "");
+  const [passphrase, setPassphrase] = useState(
+    () => sec?.custom_fields?.find((f) => f.key.toLowerCase() === "passphrase")?.value ?? ""
+  );
+  const [showPassphrase, setShowPassphrase] = useState(false);
+  const [revealKeyEditor, setRevealKeyEditor] = useState(!isEdit);
+  const [certExpiryDate, setCertExpiryDate] = useState(() => {
+    if (rec?.category === "key_cert" && rec.expires_at) {
+      const d = new Date(rec.expires_at * 1000);
+      return d.toISOString().slice(0, 10);
+    }
+    return "";
+  });
+
+  // KV / custom fields (exclude passphrase when editing key_cert to avoid duplication)
+  const [customFields, setCustomFields] = useState<CustomField[]>(() => {
+    const base = sec?.custom_fields?.length
+      ? rec?.category === "key_cert"
+        ? sec.custom_fields.filter((f) => f.key.toLowerCase() !== "passphrase")
+        : sec.custom_fields
+      : [];
+    if (base.length > 0) return base;
+    return rec?.category === "kv" ? [{ key: "", value: "", is_secret: true }] : [];
+  });
 
   // Default AI access: "auto" (auto-allow) for all newly created items
   const [aiAccess, setAiAccess] = useState<AiAccess>(
@@ -168,6 +210,8 @@ export function ItemModal({
   const [err, setErr] = useState<string | null>(null);
   const qrFileRef = useRef<HTMLInputElement>(null);
   const envFileRef = useRef<HTMLInputElement>(null);
+  const keyFileRef = useRef<HTMLInputElement>(null);
+  const pubKeyFileRef = useRef<HTMLInputElement>(null);
 
   // Strictly read-only alphanumeric AI ref (`[a-z0-9]` + 6-char unique suffix)
   const otherHandles = existingHandles.filter((h) => h !== rec?.meta.handle);
@@ -233,10 +277,83 @@ export function ItemModal({
     }
   };
 
+  const handleKeyFileImport = async (file: File, jumpToStep2 = false) => {
+    if (file.size === 0) {
+      setErr("所选文件为空");
+      return;
+    }
+    if (file.size > MAX_KEY_BYTES) {
+      const msg = `密钥文件超过上限（最大 ${MAX_KEY_BYTES / 1024} KB）`;
+      setErr(msg);
+      setSmartHint(msg);
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const ext = file.name.includes(".")
+        ? file.name.split(".").pop()?.toLowerCase() ?? ""
+        : "";
+      let isBin = BINARY_KEY_EXTS.has(ext) || bytes.includes(0);
+      let decodedText = "";
+      if (!isBin) {
+        try {
+          decodedText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          isBin = true;
+        }
+      }
+      setErr(null);
+      setKeyFilename(file.name);
+      setKeyByteSize(bytes.length);
+      if (isBin) {
+        setIsBinaryKey(true);
+        setPrimary(bytesToBase64(bytes));
+      } else {
+        setIsBinaryKey(false);
+        setPrimary(decodedText);
+        setRevealKeyEditor(true);
+      }
+      if (!title.trim()) {
+        setTitle(file.name);
+      }
+      if (jumpToStep2) {
+        setCategory("key_cert");
+        setLifecycle("long_term");
+        setDetectedNote(
+          isBin
+            ? `已导入二进制密钥文件 ${file.name}（${formatBytes(bytes.length)}）`
+            : `已导入密钥文件 ${file.name}（${formatBytes(bytes.length)}）`
+        );
+        setStep(2);
+      }
+    } catch (e) {
+      setErr(`读取文件失败：${e}`);
+    }
+  };
+
+  const handlePublicKeyFileImport = async (file: File) => {
+    if (file.size > MAX_KEY_BYTES) {
+      setErr(`公钥文件超过上限（最大 ${MAX_KEY_BYTES / 1024} KB）`);
+      return;
+    }
+    try {
+      const text = await file.text();
+      setPublicKey(text);
+      setErr(null);
+    } catch (e) {
+      setErr(`读取公钥文件失败：${e}`);
+    }
+  };
+
   const handleQrDrop = (e: DragEvent) => {
     e.preventDefault();
     const f = e.dataTransfer.files?.[0];
-    if (f) decodeQrFile(f, step === 1);
+    if (!f) return;
+    if (step === 1 && !f.type.startsWith("image/")) {
+      handleKeyFileImport(f, true);
+      return;
+    }
+    decodeQrFile(f, step === 1);
   };
 
   const handleQrPaste = (e: ClipboardEvent, jumpToTotp = false) => {
@@ -257,6 +374,30 @@ export function ItemModal({
     const v = raw.trim();
     if (!v) {
       setSmartHint(null);
+      return;
+    }
+    if (
+      v.includes("-----BEGIN ") ||
+      v.startsWith("untrusted comment:") ||
+      (v.startsWith("{") && v.includes("\"private_key\""))
+    ) {
+      setSmartHint("识别为「私钥与证书」，正在打开…");
+      setCategory("key_cert");
+      setLifecycle("long_term");
+      setIsBinaryKey(false);
+      // Preserve exact raw pasted text including trailing newline for PEM / Minisign keys
+      setPrimary(raw);
+      setKeyByteSize(new TextEncoder().encode(raw).length);
+      setRevealKeyEditor(true);
+      if (!title.trim()) {
+        if (v.includes("OPENSSH PRIVATE KEY")) setTitle("SSH 私钥");
+        else if (v.startsWith("untrusted comment:")) setTitle("签名私钥");
+        else if (v.includes("\"private_key\"")) setTitle("云服务账号 JSON");
+        else if (v.includes("CERTIFICATE")) setTitle("TLS 证书");
+        else setTitle("私钥");
+      }
+      setDetectedNote("已识别为多行私钥 / 证书并完整保留换行");
+      setStep(2);
       return;
     }
     if (v.startsWith("otpauth://")) {
@@ -382,6 +523,10 @@ export function ItemModal({
       setErr("请拖入二维码截图或输入密钥");
       return;
     }
+    if (category === "key_cert" && !primary) {
+      setErr("请粘贴私钥内容或导入密钥文件");
+      return;
+    }
 
     const mappedAi = accessToBackend(aiAccess);
     // AI ref is immutable & strictly alphanumeric (`[a-z0-9]`) on new items
@@ -410,9 +555,17 @@ export function ItemModal({
       const preset = TTL_PRESETS.find((p) => p.value === ttlChoice && p.secs > 0);
       ttlSecs = preset ? preset.secs : Math.max(300, Math.round(Number(customHours || 24) * 3600));
       expiresAt = Math.floor(Date.now() / 1000) + ttlSecs;
+    } else if (category === "key_cert" && certExpiryDate.trim()) {
+      const parsedTs = Date.parse(`${certExpiryDate.trim()}T23:59:59Z`);
+      if (!Number.isNaN(parsedTs)) {
+        expiresAt = Math.floor(parsedTs / 1000);
+      }
     }
 
     const cleanFields = customFields.filter((f) => f.key.trim() || f.value.trim());
+    if (category === "key_cert" && passphrase) {
+      cleanFields.unshift({ key: "passphrase", value: passphrase, is_secret: true });
+    }
 
     const input: ItemInput = {
       id: rec?.id ?? null,
@@ -439,6 +592,13 @@ export function ItemModal({
         has_totp: hasTotp,
         ttl_seconds: ttlSecs,
         custom_keys: cleanFields.map((f) => f.key.trim()).filter(Boolean),
+        key_filename: category === "key_cert" ? keyFilename.trim() || null : null,
+        key_format: category === "key_cert" ? rec?.meta.key_format ?? null : null,
+        is_binary: category === "key_cert" ? isBinaryKey : false,
+        public_key: category === "key_cert" ? publicKey.trim() || null : null,
+        key_fingerprint: category === "key_cert" ? rec?.meta.key_fingerprint ?? null : null,
+        key_bytes: category === "key_cert" ? keyByteSize || null : null,
+        key_lines: category === "key_cert" ? rec?.meta.key_lines ?? null : null,
       },
       secret: {
         primary: category === "totp" ? null : primary || null,
@@ -625,15 +785,15 @@ export function ItemModal({
                   ) : (
                     <>
                       试试粘贴 <span className="font-mono">sk-</span>、
-                      <span className="font-mono">github_pat_</span> 或{" "}
-                      <span className="font-mono">otpauth://</span>
+                      <span className="font-mono">otpauth://</span>、
+                      <span className="font-mono">-----BEGIN</span>，或直接拖入二维码 / 密钥文件
                     </>
                   )}
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3">
-                {CAT_ORDER.map((cat) => {
+                {CAT_GRID_PRIMARY.map((cat) => {
                   const info = CATEGORIES[cat];
                   return (
                     <button
@@ -656,6 +816,27 @@ export function ItemModal({
                   );
                 })}
               </div>
+
+              <button
+                type="button"
+                onClick={() => pickCategory("kv")}
+                className="focus-glow group w-full text-left rounded-2xl border border-line bg-window px-4 py-3.5 hover:border-accent-line hover:bg-accent-soft transition cursor-pointer flex items-center gap-3.5"
+              >
+                <span className="size-10 rounded-xl bg-group grid place-items-center text-ink-2 group-hover:text-accent group-hover:bg-window transition shrink-0">
+                  <CatIcon cat="kv" className="size-5" />
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-base font-semibold text-ink">
+                    {CATEGORIES.kv.label}
+                  </div>
+                  <div className="text-sm text-ink-2 leading-snug">
+                    {CATEGORIES.kv.desc}
+                  </div>
+                </div>
+                <span className="text-xs text-ink-3 shrink-0">
+                  {CATEGORIES.kv.example}
+                </span>
+              </button>
             </div>
           ) : (
             /* ================= Step 2: Tailored Form ================= */
@@ -689,9 +870,11 @@ export function ItemModal({
                                 ? "例如：GitHub CI Token"
                                 : category === "totp"
                                   ? "例如：AWS 控制台"
-                                  : category === "infra"
-                                    ? "例如：家里的 NAS"
-                                    : "例如：Supabase 生产配置"
+                                  : category === "key_cert"
+                                    ? "例如：生产环境 SSH 私钥 / Tauri 更新私钥"
+                                    : category === "infra"
+                                      ? "例如：家里的 NAS"
+                                      : "例如：Supabase 生产配置"
                         }
                         className="flex-1 min-w-0 bg-transparent outline-none text-base text-ink placeholder:text-ink-3"
                       />
@@ -1024,6 +1207,213 @@ export function ItemModal({
                     </>
                   )}
 
+                  {/* Key & Certificate */}
+                  {category === "key_cert" && (
+                    <>
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="text-sm font-medium text-ink">
+                            私钥 / 证书文件
+                          </span>
+                          <div className="flex items-center gap-3">
+                            {!isBinaryKey && primary && (
+                              <button
+                                type="button"
+                                onClick={() => setRevealKeyEditor((v) => !v)}
+                                className="text-xs text-ink-2 hover:text-ink cursor-pointer"
+                              >
+                                {revealKeyEditor ? "隐藏明文" : "展开查看/编辑"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => keyFileRef.current?.click()}
+                              className="text-xs text-accent-ink hover:underline flex items-center gap-1 cursor-pointer"
+                            >
+                              <Upload className="size-3.5" />
+                              导入文件（.pem / .key / .p12 / .json）
+                            </button>
+                          </div>
+                          <input
+                            ref={keyFileRef}
+                            type="file"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (f) handleKeyFileImport(f, false);
+                            }}
+                          />
+                        </div>
+
+                        <div
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const f = e.dataTransfer.files?.[0];
+                            if (f) handleKeyFileImport(f, false);
+                          }}
+                          className="rounded-xl border border-line bg-group/60 p-3 flex flex-col gap-2.5"
+                        >
+                          {isBinaryKey ? (
+                            <div className="flex items-center justify-between gap-3 py-1 px-1">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="size-9 rounded-lg bg-window border border-line grid place-items-center text-ink-2 shrink-0">
+                                  <FileKey2 className="size-4" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-ink truncate font-mono">
+                                    {keyFilename || "二进制密钥文件"}
+                                  </div>
+                                  <div className="text-xs text-ink-3">
+                                    二进制格式 · {formatBytes(keyByteSize)} · 底层 Base64 加密存储，支持导出原文件
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsBinaryKey(false);
+                                  setPrimary("");
+                                  setKeyFilename("");
+                                  setKeyByteSize(0);
+                                  setRevealKeyEditor(true);
+                                }}
+                                className="text-xs text-ink-3 hover:text-bad cursor-pointer shrink-0"
+                              >
+                                清除
+                              </button>
+                            </div>
+                          ) : !revealKeyEditor && primary ? (
+                            <div className="flex items-center justify-between gap-3 py-1 px-1">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-ink font-mono truncate">
+                                  {keyFilename || "已保存多行私钥"}
+                                </div>
+                                <div className="text-xs text-ink-3">
+                                  {primary.split("\n").length} 行 · {formatBytes(keyByteSize || new TextEncoder().encode(primary).length)} · 已隐藏明文
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setRevealKeyEditor(true)}
+                                className="text-xs text-accent-ink hover:underline cursor-pointer shrink-0"
+                              >
+                                查看 / 修改
+                              </button>
+                            </div>
+                          ) : (
+                            <textarea
+                              value={primary}
+                              onChange={(e) => {
+                                setIsBinaryKey(false);
+                                setPrimary(e.target.value);
+                                setKeyByteSize(new TextEncoder().encode(e.target.value).length);
+                              }}
+                              spellCheck={false}
+                              rows={5}
+                              placeholder={"粘贴多行私钥（如 -----BEGIN OPENSSH PRIVATE KEY----- / siphon.key / JSON），\n或直接把 .pem / .key / .p12 文件拖到这里"}
+                              className="w-full bg-window rounded-lg border border-line px-3 py-2.5 outline-none focus:border-accent-line font-mono text-xs leading-relaxed text-ink placeholder:text-ink-3 whitespace-pre overflow-x-auto resize-y"
+                            />
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 text-xs text-ink-3">
+                            <span className="truncate">
+                              {keyFilename
+                                ? `文件名：${keyFilename}`
+                                : "完整保留换行符与原始字节，支持最大 256 KB"}
+                            </span>
+                            {keyFilename && !isBinaryKey && (
+                              <input
+                                value={keyFilename}
+                                onChange={(e) => setKeyFilename(e.target.value)}
+                                placeholder="导出文件名"
+                                className="w-40 bg-window border border-line rounded px-2 py-0.5 font-mono text-xs text-ink outline-none"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-sm font-medium text-ink">对应公钥 / 证书</span>
+                            <span className="text-xs text-ink-3">可选 · 详情页默认明文方便复制</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => pubKeyFileRef.current?.click()}
+                            className="text-xs text-accent-ink hover:underline cursor-pointer"
+                          >
+                            导入公钥文件
+                          </button>
+                          <input
+                            ref={pubKeyFileRef}
+                            type="file"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (f) handlePublicKeyFileImport(f);
+                            }}
+                          />
+                        </div>
+                        <label className="field flex px-3 py-2">
+                          <textarea
+                            value={publicKey}
+                            onChange={(e) => setPublicKey(e.target.value)}
+                            spellCheck={false}
+                            rows={2}
+                            placeholder="例如 ssh-ed25519 AAAA... 或 siphon.key.pub / .crt 证书"
+                            className="w-full bg-transparent outline-none font-mono text-xs text-ink placeholder:text-ink-3 leading-relaxed resize-y"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <div className="flex items-baseline gap-2 mb-1.5">
+                            <span className="text-sm font-medium text-ink">密码短语 Passphrase</span>
+                            <span className="text-xs text-ink-3">可选</span>
+                          </div>
+                          <label className="field h-10 flex items-center gap-2 px-3">
+                            <input
+                              type={showPassphrase ? "text" : "password"}
+                              value={passphrase}
+                              onChange={(e) => setPassphrase(e.target.value)}
+                              placeholder="如果私钥设置了保护密码"
+                              className="flex-1 min-w-0 bg-transparent outline-none font-mono text-sm text-ink placeholder:text-ink-3"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassphrase((v) => !v)}
+                              className={`${PLAIN_ICON_BTN_CLS} -mr-1`}
+                              aria-label={showPassphrase ? "隐藏" : "显示"}
+                            >
+                              {showPassphrase ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                            </button>
+                          </label>
+                        </div>
+
+                        <div>
+                          <div className="flex items-baseline gap-2 mb-1.5">
+                            <span className="text-sm font-medium text-ink">到期日期</span>
+                            <span className="text-xs text-ink-3">可选 · 用于证书提醒</span>
+                          </div>
+                          <label className="field h-10 flex items-center px-3">
+                            <input
+                              type="date"
+                              value={certExpiryDate}
+                              onChange={(e) => setCertExpiryDate(e.target.value)}
+                              className="flex-1 min-w-0 bg-transparent outline-none text-sm text-ink"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
                   {/* Other Secrets (KV) */}
                   {category === "kv" && (
                     <div>
@@ -1206,7 +1596,9 @@ export function ItemModal({
                             </span>
                           </div>
                           <div className="text-xs text-ink-3 mt-1.5 leading-relaxed">
-                            仅由英文、数字和下划线组成，执行时自动替换为真实密钥。
+                            {category === "key_cert"
+                              ? "支持 {{引用名}}（正文）、{{引用名.file}}（0600 临时文件，命令结束自动销毁）与 {{引用名.base64}}。"
+                              : "仅由英文、数字和下划线组成，执行时自动替换为真实密钥。"}
                           </div>
                         </div>
 

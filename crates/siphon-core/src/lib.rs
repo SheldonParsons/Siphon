@@ -888,4 +888,184 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn key_cert_multiline_binary_ephemeral_file_and_pem_redaction() {
+        #[cfg(unix)]
+        let (safe_bin, sys_path) = ("/bin/echo", "/usr/bin:/bin");
+        #[cfg(windows)]
+        let (safe_bin, sys_path) = (r"C:\Windows\System32\where.exe", r"C:\Windows\System32");
+
+        let dir = std::env::temp_dir().join(format!("siphon-kc-{}", crypto::random_id()));
+        let db = dir.join("vault.db");
+
+        let mut svc = VaultService::open(&db).unwrap();
+        svc.init("keycert-pass-99").unwrap();
+        let mut cfg = svc.config().clone();
+        cfg.keychain_enabled = false;
+        cfg.guard_high_risk_commands = false;
+        svc.update_config(cfg).unwrap();
+
+        // 1. Multi-line OpenSSH private key preserves exact trailing newline, auto-computes metadata,
+        //    supports `{{handle.file}}` (0600 ephemeral file wiped on Drop), `base64`, `public_key`, `passphrase`
+        let pem_body_line = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW";
+        let pem = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{pem_body_line}\nsecondLineOfPrivateKeySecretPayload1234567890\n-----END OPENSSH PRIVATE KEY-----\n"
+        );
+        let pub_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoPublicKey sheldon@mac";
+        let rec = svc
+            .upsert_item(ItemInput {
+                id: None,
+                category: Category::KeyCert,
+                lifecycle: Lifecycle::LongTerm,
+                expires_at: None,
+                ai_visible: true,
+                ai_policy: AiPolicy::Silent,
+                meta: ItemMeta {
+                    title: "Prod SSH Key".into(),
+                    handle: Some("prod_ssh_123456".into()),
+                    key_filename: Some("../evil/id_ed25519.pem".into()),
+                    public_key: Some(pub_key.into()),
+                    ..Default::default()
+                },
+                secret: ItemSecret {
+                    primary: Some(pem.clone()),
+                    totp: None,
+                    custom_fields: vec![CustomField {
+                        key: "passphrase".into(),
+                        value: "ssh-pass-phrase-88".into(),
+                        is_secret: true,
+                    }],
+                },
+            })
+            .unwrap();
+
+        // Path traversal stripped, metadata enriched
+        assert_eq!(rec.meta.key_filename.as_deref(), Some("id_ed25519.pem"));
+        assert_eq!(rec.meta.key_format.as_deref(), Some("OpenSSH Private Key"));
+        assert_eq!(rec.meta.key_lines, Some(4));
+        assert_eq!(rec.meta.key_bytes, Some(pem.len()));
+        assert!(rec.meta.key_fingerprint.as_deref().unwrap().starts_with("SHA256:"));
+
+        // AI metadata advertises `file`, `base64`, `public_key`, `passphrase`
+        let ai_views = svc.list_ai_credentials().unwrap();
+        let v = ai_views.iter().find(|x| x.handle == "prod_ssh_123456").unwrap();
+        for f in ["file", "base64", "public_key", "passphrase"] {
+            assert!(v.available_fields.iter().any(|x| x == f), "missing field {f}");
+        }
+
+        // Materialize `{{prod_ssh_123456.file}}` -> creates 0600 file with exact bytes, wiped on Drop!
+        let eph_path: std::path::PathBuf;
+        {
+            let prep = svc
+                .prepare_exec(
+                    "cli",
+                    safe_bin,
+                    &[
+                        "-i".into(),
+                        "{{prod_ssh_123456.file}}".into(),
+                        "{{prod_ssh_123456.public_key}}".into(),
+                    ],
+                    &[
+                        ("KEY_B64".into(), "{{prod_ssh_123456.base64}}".into()),
+                        ("PASS".into(), "{{prod_ssh_123456.passphrase}}".into()),
+                    ],
+                    vec![("PATH".into(), sys_path.into())],
+                    None,
+                )
+                .unwrap();
+            assert_eq!(prep.ephemeral_files.len(), 1);
+            eph_path = prep.ephemeral_files[0].clone();
+            assert_eq!(prep.args[1].as_str(), eph_path.display().to_string());
+            assert_eq!(prep.args[2].as_str(), pub_key);
+            assert_eq!(prep.env[0].1.as_str(), redact::base64_encode(pem.as_bytes(), false, true));
+            assert_eq!(prep.env[1].1.as_str(), "ssh-pass-phrase-88");
+            assert_eq!(std::fs::read(&eph_path).unwrap(), pem.as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&eph_path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+
+            // Partial PEM line leak is redacted, while generic header and public key are preserved!
+            let (out, cnt) = prep.redactor.redact_str(&format!(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n{pem_body_line}\npub={pub_key}\n"
+            ));
+            assert!(cnt >= 1);
+            assert!(!out.contains(pem_body_line));
+            assert!(out.contains("[REDACTED:prod_ssh_123456]"));
+            assert!(out.contains(pub_key));
+        }
+        // After `prep` drops, ephemeral file MUST be gone!
+        assert!(!eph_path.exists(), "ephemeral key file must be wiped and removed on drop");
+
+        // 2. Binary `.p12` certificate round-trip (raw bytes preserved through Base64 + `{{handle.file}}`)
+        let raw_p12: Vec<u8> = vec![0x30, 0x82, 0x00, 0x10, 0x00, 0xff, 0xfe, 0x42, 0x13, 0x37];
+        let p12_b64 = redact::base64_encode(&raw_p12, false, true);
+        let p12_rec = svc
+            .upsert_item(ItemInput {
+                id: None,
+                category: Category::KeyCert,
+                lifecycle: Lifecycle::LongTerm,
+                expires_at: None,
+                ai_visible: true,
+                ai_policy: AiPolicy::Silent,
+                meta: ItemMeta {
+                    title: "Apple Cert".into(),
+                    handle: Some("apple_p12_654321".into()),
+                    key_filename: Some("apple-dev.p12".into()),
+                    is_binary: true,
+                    ..Default::default()
+                },
+                secret: ItemSecret {
+                    primary: Some(p12_b64.clone()),
+                    totp: None,
+                    custom_fields: vec![],
+                },
+            })
+            .unwrap();
+        assert_eq!(p12_rec.meta.key_format.as_deref(), Some("PKCS#12 (.p12)"));
+        assert_eq!(p12_rec.meta.key_bytes, Some(raw_p12.len()));
+        assert_eq!(p12_rec.meta.key_lines, None);
+
+        {
+            let prep_bin = svc
+                .prepare_exec(
+                    "cli",
+                    safe_bin,
+                    &["{{apple_p12_654321.file}}".into()],
+                    &[("CERT_B64".into(), "{{apple_p12_654321.base64}}".into())],
+                    vec![("PATH".into(), sys_path.into())],
+                    None,
+                )
+                .unwrap();
+            let bin_path = &prep_bin.ephemeral_files[0];
+            assert!(bin_path.to_string_lossy().ends_with(".p12"));
+            assert_eq!(std::fs::read(bin_path).unwrap(), raw_p12);
+            assert_eq!(prep_bin.env[0].1.as_str(), p12_b64);
+        }
+
+        // 3. Oversized payload (> 256 KB) is cleanly rejected
+        let huge = "A".repeat(MAX_KEY_CERT_BYTES + 1);
+        let too_big = svc.upsert_item(ItemInput {
+            id: None,
+            category: Category::KeyCert,
+            lifecycle: Lifecycle::LongTerm,
+            expires_at: None,
+            ai_visible: false,
+            ai_policy: AiPolicy::Deny,
+            meta: ItemMeta {
+                title: "Too Big".into(),
+                ..Default::default()
+            },
+            secret: ItemSecret {
+                primary: Some(huge),
+                totp: None,
+                custom_fields: vec![],
+            },
+        });
+        assert!(matches!(too_big, Err(Error::InvalidInput(_))));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

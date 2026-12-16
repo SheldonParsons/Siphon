@@ -35,6 +35,7 @@ fn category_alnum_prefix(category: Category) -> &'static str {
         Category::Login => "login",
         Category::Token => "token",
         Category::Totp => "totp",
+        Category::KeyCert => "key",
         Category::Infra => "server",
         Category::Kv => "secret",
     }
@@ -407,11 +408,34 @@ pub fn resolve_field(
             }
             Err(Error::NotFound(format!("item '{}' has no default value", record.meta.title)))
         }
-        Some("password") | Some("secret") | Some("token") | Some("api_key") => secret
+        Some("password") | Some("secret") | Some("token") | Some("api_key") | Some("key")
+        | Some("private_key") => secret
             .primary
             .clone()
             .map(Zeroizing::new)
             .ok_or_else(|| Error::NotFound("primary secret missing".into())),
+        Some("base64") => {
+            let primary = secret
+                .primary
+                .as_ref()
+                .ok_or_else(|| Error::NotFound("primary secret missing".into()))?;
+            if record.meta.is_binary {
+                Ok(Zeroizing::new(primary.clone()))
+            } else {
+                Ok(Zeroizing::new(crate::redact::base64_encode(
+                    primary.as_bytes(),
+                    false,
+                    true,
+                )))
+            }
+        }
+        Some("public_key") => record
+            .meta
+            .public_key
+            .clone()
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new)
+            .ok_or_else(|| Error::NotFound("public_key missing".into())),
         Some("username") => record
             .meta
             .username

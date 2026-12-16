@@ -1,27 +1,27 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use crate::backup;
-use crate::crypto::{KeyBytes, now_unix, random_id};
+use crate::crypto::{KeyBytes, now_unix, random_id, sha256_hex};
 use crate::db::VaultStore;
 use crate::error::{Error, Result};
 use crate::ipc::{FrameSender, IpcRequest, IpcResponse};
 use crate::keychain;
 use crate::model::{
-    AiCredentialView, AiPolicy, AuditDecision, AuditEntry, ItemDetail, ItemInput, ItemRecord,
-    TotpCode, VaultConfig,
+    AiCredentialView, AiPolicy, AuditDecision, AuditEntry, Category, ItemDetail, ItemInput,
+    ItemRecord, ItemSecret, MAX_KEY_CERT_BYTES, TotpCode, VaultConfig,
 };
 use crate::policy::{
     DomainCheck, Placeholder, check_domain_whitelist, dangerous_client_flags, extract_domains,
     extract_placeholders, has_backslash_url_authority, high_risk_command_reason,
     is_dangerous_env_key, resolve_and_check_executable, resolve_field, sanitize_caller_env,
 };
-use crate::redact::{RedactTarget, Redactor};
+use crate::redact::{RedactTarget, Redactor, base64_decode};
 use crate::totp::generate_totp;
 
 const GRACE_WINDOW: Duration = Duration::from_secs(600); // 10 minutes
@@ -54,6 +54,8 @@ pub enum ApprovalDecision {
 pub type ApprovalHandler = Arc<dyn Fn(&ApprovalRequest) -> ApprovalDecision + Send + Sync>;
 
 /// Resolved execution plan kept strictly inside Daemon RAM (zeroized on drop).
+/// Any ephemeral key files materialized for `{{handle.file}}` are overwritten with zeroes
+/// and unlinked automatically when `PreparedExec` drops.
 pub struct PreparedExec {
     pub audit_id: Option<String>,
     pub program: Zeroizing<String>,
@@ -62,6 +64,15 @@ pub struct PreparedExec {
     pub caller_env: Vec<(String, String)>,
     pub cwd: Option<String>,
     pub redactor: Arc<Redactor>,
+    pub ephemeral_files: Vec<PathBuf>,
+}
+
+impl Drop for PreparedExec {
+    fn drop(&mut self) {
+        for path in self.ephemeral_files.drain(..) {
+            secure_wipe_file(&path);
+        }
+    }
 }
 
 /// F-05: Two-phase execution plan so `vault.lock()` is released BEFORE blocking on user approval!
@@ -101,6 +112,7 @@ struct UnlockedState {
 /// Stateful in-memory vault coordinator owned by the desktop daemon (or tests).
 pub struct VaultService {
     store: VaultStore,
+    data_dir: PathBuf,
     config: VaultConfig,
     state: Option<UnlockedState>,
     approval_handler: Option<ApprovalHandler>,
@@ -110,8 +122,15 @@ impl VaultService {
     pub fn open(db_path: &Path) -> Result<Self> {
         let store = VaultStore::open(db_path)?;
         let config = store.get_config()?;
+        let data_dir = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        cleanup_stale_ephemeral_dir(&data_dir.join("ephemeral"));
         Ok(Self {
             store,
+            data_dir,
             config,
             state: None,
             approval_handler: None,
@@ -211,7 +230,8 @@ impl VaultService {
         generate_totp(cfg, now_unix())
     }
 
-    pub fn upsert_item(&mut self, input: ItemInput) -> Result<ItemRecord> {
+    pub fn upsert_item(&mut self, mut input: ItemInput) -> Result<ItemRecord> {
+        enrich_key_cert_meta(&mut input)?;
         self.check_idle_lock();
         let st = self.state.as_mut().ok_or(Error::Locked)?;
         st.last_activity = Instant::now();
@@ -339,6 +359,7 @@ impl VaultService {
                 caller_env: sanitized.clean,
                 cwd,
                 redactor: Arc::new(Redactor::new(&[])),
+                ephemeral_files: Vec::new(),
             }));
         }
 
@@ -797,6 +818,8 @@ impl VaultService {
 
         let mut replacement_map: HashMap<String, Zeroizing<String>> = HashMap::with_capacity(placeholders.len());
         let mut redact_targets: Vec<RedactTarget> = Vec::with_capacity(placeholders.len());
+        let mut ephemeral_files: Vec<PathBuf> = Vec::new();
+        let mut ephemeral_by_handle: HashMap<String, PathBuf> = HashMap::new();
 
         for ph in placeholders {
             let record = st
@@ -814,6 +837,34 @@ impl VaultService {
             }
 
             let detail = self.store.get_detail(&dek, &record.id)?;
+            if ph.field.as_deref() == Some("file") {
+                let raw_bytes = extract_key_raw_bytes(&detail.record, &detail.secret)?;
+                let path = if let Some(existing) = ephemeral_by_handle.get(&ph.handle) {
+                    existing.clone()
+                } else {
+                    let created = write_ephemeral_secret_file(
+                        &self.data_dir,
+                        detail.record.meta.key_filename.as_deref(),
+                        &raw_bytes,
+                    )?;
+                    ephemeral_files.push(created.clone());
+                    ephemeral_by_handle.insert(ph.handle.clone(), created.clone());
+                    created
+                };
+                // Redact the underlying key content if the child process echoes it, not the file path.
+                if let Some(ref primary) = detail.secret.primary {
+                    if !primary.is_empty() {
+                        redact_targets.push(RedactTarget {
+                            label: ph.handle.clone(),
+                            value: primary.clone(),
+                            pair_username: None,
+                        });
+                    }
+                }
+                replacement_map.insert(ph.raw.clone(), Zeroizing::new(path.display().to_string()));
+                continue;
+            }
+
             let val = resolve_field(&detail.record, &detail.secret, ph.field.as_deref(), now)?;
             let label = match &ph.field {
                 Some(f) => format!("{}.{f}", ph.handle),
@@ -823,11 +874,14 @@ impl VaultService {
                 None | Some("default") | Some("password") => detail.record.meta.username.clone(),
                 _ => None,
             };
-            redact_targets.push(RedactTarget {
-                label,
-                value: val.to_string(),
-                pair_username,
-            });
+            // Non-secret public keys do not need output redaction.
+            if ph.field.as_deref() != Some("public_key") {
+                redact_targets.push(RedactTarget {
+                    label,
+                    value: val.to_string(),
+                    pair_username,
+                });
+            }
             replacement_map.insert(ph.raw.clone(), val);
         }
 
@@ -863,6 +917,7 @@ impl VaultService {
             caller_env: clean_caller_env,
             cwd,
             redactor,
+            ephemeral_files,
         })
     }
 
@@ -1170,5 +1225,186 @@ fn truncate_utf8(s: &str, max_chars: usize) -> String {
     match iter.nth(max_chars) {
         Some((byte_idx, _)) => format!("{}...", &s[..byte_idx]),
         None => s.to_string(),
+    }
+}
+
+/// Extract exact raw bytes for a key/certificate item (UTF-8 verbatim for text keys,
+/// decoded binary bytes for `is_binary == true` such as `.p12`/`.pfx`/`.keystore`).
+pub fn extract_key_raw_bytes(record: &ItemRecord, secret: &ItemSecret) -> Result<Zeroizing<Vec<u8>>> {
+    let primary = secret
+        .primary
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::NotFound("primary key content missing".into()))?;
+    if record.meta.is_binary {
+        let decoded = base64_decode(primary)
+            .map_err(|e| Error::InvalidInput(format!("invalid base64 key payload: {e}")))?;
+        Ok(Zeroizing::new(decoded))
+    } else {
+        Ok(Zeroizing::new(primary.as_bytes().to_vec()))
+    }
+}
+
+/// Sanitize a filename to its bare basename without path separators or control chars.
+pub fn sanitize_key_filename(name: &str) -> Option<String> {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)?;
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .take(120)
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn detect_key_format(text: &str, filename: Option<&str>, is_binary: bool) -> String {
+    if is_binary {
+        if let Some(ext) = filename.and_then(|f| Path::new(f).extension()).and_then(|e| e.to_str()) {
+            return match ext.to_ascii_lowercase().as_str() {
+                "p12" | "pfx" => format!("PKCS#12 (.{})", ext.to_ascii_lowercase()),
+                "jks" | "keystore" => format!("Keystore (.{})", ext.to_ascii_lowercase()),
+                "der" => "DER Certificate (.der)".into(),
+                other => format!("Binary (.{other})"),
+            };
+        }
+        return "Binary Key".into();
+    }
+    let head = text.trim_start();
+    if head.contains("BEGIN OPENSSH PRIVATE KEY") {
+        "OpenSSH Private Key".into()
+    } else if head.contains("BEGIN RSA PRIVATE KEY") {
+        "RSA Private Key".into()
+    } else if head.contains("BEGIN EC PRIVATE KEY") {
+        "EC Private Key".into()
+    } else if head.contains("BEGIN ENCRYPTED PRIVATE KEY") {
+        "Encrypted PKCS#8 Key".into()
+    } else if head.contains("BEGIN PRIVATE KEY") {
+        "PKCS#8 Private Key".into()
+    } else if head.contains("BEGIN PGP PRIVATE KEY BLOCK") {
+        "PGP Private Key".into()
+    } else if head.contains("BEGIN CERTIFICATE") {
+        "X.509 Certificate".into()
+    } else if head.starts_with("untrusted comment:") {
+        "Minisign / Tauri Key".into()
+    } else if head.starts_with('{') && head.contains("\"private_key\"") {
+        "Service Account JSON".into()
+    } else if head.starts_with("apiVersion:") && head.contains("clusters:") {
+        "Kubeconfig".into()
+    } else {
+        "Private Key".into()
+    }
+}
+
+fn enrich_key_cert_meta(input: &mut ItemInput) -> Result<()> {
+    if let Some(ref fname) = input.meta.key_filename {
+        input.meta.key_filename = sanitize_key_filename(fname);
+    }
+    if input.category != Category::KeyCert {
+        return Ok(());
+    }
+    let Some(ref primary) = input.secret.primary else {
+        return Ok(());
+    };
+    if primary.is_empty() {
+        return Ok(());
+    }
+
+    let raw: Zeroizing<Vec<u8>> = if input.meta.is_binary {
+        let decoded = base64_decode(primary)
+            .map_err(|e| Error::InvalidInput(format!("invalid base64 binary key: {e}")))?;
+        Zeroizing::new(decoded)
+    } else {
+        Zeroizing::new(primary.as_bytes().to_vec())
+    };
+
+    if raw.len() > MAX_KEY_CERT_BYTES {
+        return Err(Error::InvalidInput(format!(
+            "key/certificate exceeds max size of {} KB",
+            MAX_KEY_CERT_BYTES / 1024
+        )));
+    }
+
+    input.meta.key_bytes = Some(raw.len());
+    input.meta.key_lines = if input.meta.is_binary {
+        None
+    } else {
+        Some(primary.lines().count().max(1))
+    };
+    let digest = sha256_hex(&raw);
+    input.meta.key_fingerprint = Some(format!("SHA256:{}", &digest[..16]));
+    if input.meta.key_format.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        input.meta.key_format = Some(detect_key_format(
+            primary,
+            input.meta.key_filename.as_deref(),
+            input.meta.is_binary,
+        ));
+    }
+    Ok(())
+}
+
+fn write_ephemeral_secret_file(
+    data_dir: &Path,
+    filename_hint: Option<&str>,
+    raw_bytes: &[u8],
+) -> Result<PathBuf> {
+    let eph_dir = data_dir.join("ephemeral");
+    std::fs::create_dir_all(&eph_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&eph_dir, std::fs::Permissions::from_mode(0o700));
+    }
+
+    let ext = filename_hint
+        .and_then(|f| Path::new(f).extension())
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|e| format!(".{}", e.to_ascii_lowercase()))
+        .unwrap_or_default();
+
+    let name = format!("siphon-{}{ext}", &random_id()[..16]);
+    let path = eph_dir.join(name);
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&path)?;
+    file.write_all(raw_bytes)?;
+    file.flush()?;
+    Ok(path)
+}
+
+fn secure_wipe_file(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let len = meta.len() as usize;
+        if len > 0 && len <= MAX_KEY_CERT_BYTES * 2 {
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
+                let zeros = vec![0u8; len];
+                let _ = f.write_all(&zeros);
+                let _ = f.sync_all();
+            }
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+fn cleanup_stale_ephemeral_dir(eph_dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(eph_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                secure_wipe_file(&p);
+            }
+        }
     }
 }

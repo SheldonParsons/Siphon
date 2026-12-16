@@ -4,9 +4,12 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-use siphon_core::model::{AiPolicy, AuditEntry, ItemDetail, ItemInput, ItemRecord, TotpCode, TotpConfig, VaultConfig};
+use siphon_core::model::{AiPolicy, AuditEntry, Category, ItemDetail, ItemInput, ItemRecord, TotpCode, TotpConfig, VaultConfig};
+use siphon_core::redact::base64_encode;
 use siphon_core::totp::parse_otpauth_uri;
-use siphon_core::vault::{ApprovalDecision, ApprovalRequest, VaultService};
+use siphon_core::vault::{
+    ApprovalDecision, ApprovalRequest, VaultService, extract_key_raw_bytes, sanitize_key_filename,
+};
 
 use crate::approval::ApprovalCoordinator;
 use crate::biometric;
@@ -224,7 +227,29 @@ pub fn get_item_masked(
         .primary
         .as_deref()
         .filter(|s| !s.is_empty())
-        .map(mask_secret_preview);
+        .map(|s| {
+            if detail.record.category == Category::KeyCert {
+                let fmt = detail
+                    .record
+                    .meta
+                    .key_format
+                    .as_deref()
+                    .unwrap_or("Private Key");
+                let bytes = detail.record.meta.key_bytes.unwrap_or(s.len());
+                let size_str = if bytes >= 1024 {
+                    format!("{:.1} KB", bytes as f64 / 1024.0)
+                } else {
+                    format!("{bytes} B")
+                };
+                if let Some(lines) = detail.record.meta.key_lines {
+                    format!("{fmt} · {lines} 行 · {size_str}")
+                } else {
+                    format!("{fmt} · {size_str}")
+                }
+            } else {
+                mask_secret_preview(s)
+            }
+        });
     let has_primary = primary_masked.is_some();
     let custom_fields = detail
         .secret
@@ -291,6 +316,15 @@ pub fn copy_item_field(
     let detail = svc.get_detail(&id).map_err(|e| e.to_string())?;
     let (val, is_secret): (String, bool) = if field_key == "primary" {
         (detail.secret.primary.clone().unwrap_or_default(), true)
+    } else if field_key == "primary_base64" {
+        let p = detail.secret.primary.as_deref().unwrap_or("");
+        if detail.record.meta.is_binary {
+            (p.to_string(), true)
+        } else {
+            (base64_encode(p.as_bytes(), false, true), true)
+        }
+    } else if field_key == "public_key" {
+        (detail.record.meta.public_key.clone().unwrap_or_default(), false)
     } else if field_key == "login_bundle" {
         let user = detail.record.meta.username.as_deref().unwrap_or("");
         let pass = detail.secret.primary.as_deref().unwrap_or("");
@@ -335,6 +369,95 @@ pub fn copy_item_field(
         svc.log_ui_audit("ui:copy", &detail.record.meta.title, detail.record.meta.handle.as_deref());
     }
     Ok(secs)
+}
+
+/// P0: Export a key/certificate item directly from Rust to the user's Downloads folder
+/// (with `0600` permissions on Unix so `ssh -i` accepts it immediately, and zero plaintext in JS).
+#[tauri::command]
+pub fn export_key_file(
+    window: WebviewWindow,
+    state: State<'_, SharedVault>,
+    id: String,
+) -> Result<String, String> {
+    use std::io::Write;
+    require_main_window_label(window.label())?;
+    let mut svc = lock_vault_state(&state)?;
+    let detail = svc.get_detail(&id).map_err(|e| e.to_string())?;
+    let raw = extract_key_raw_bytes(&detail.record, &detail.secret).map_err(|e| e.to_string())?;
+
+    let downloads_dir = detect_downloads_dir()?;
+    std::fs::create_dir_all(&downloads_dir).map_err(|e| e.to_string())?;
+
+    let default_ext = if detail.record.meta.is_binary { "bin" } else { "pem" };
+    let fallback_name = format!(
+        "{}.{default_ext}",
+        detail
+            .record
+            .meta
+            .handle
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("siphon_key")
+    );
+    let base_name = detail
+        .record
+        .meta
+        .key_filename
+        .as_deref()
+        .and_then(sanitize_key_filename)
+        .unwrap_or(fallback_name);
+
+    let dest = unique_export_path(&downloads_dir, &base_name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&dest).map_err(|e| e.to_string())?;
+    f.write_all(&raw).map_err(|e| e.to_string())?;
+    f.flush().map_err(|e| e.to_string())?;
+
+    svc.log_ui_audit(
+        "ui:export_key_file",
+        &detail.record.meta.title,
+        detail.record.meta.handle.as_deref(),
+    );
+    Ok(dest.display().to_string())
+}
+
+fn detect_downloads_dir() -> Result<PathBuf, String> {
+    #[cfg(unix)]
+    {
+        let home = std::env::var_os("HOME").ok_or("HOME not set")?;
+        Ok(PathBuf::from(home).join("Downloads"))
+    }
+    #[cfg(windows)]
+    {
+        let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE not set")?;
+        Ok(PathBuf::from(profile).join("Downloads"))
+    }
+}
+
+fn unique_export_path(dir: &std::path::Path, base_name: &str) -> PathBuf {
+    let first = dir.join(base_name);
+    if !first.exists() {
+        return first;
+    }
+    let p = std::path::Path::new(base_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(base_name);
+    let ext = p.extension().and_then(|s| s.to_str());
+    for i in 1..=999 {
+        let candidate = match ext {
+            Some(e) => dir.join(format!("{stem} ({i}).{e}")),
+            None => dir.join(format!("{stem} ({i})")),
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
 }
 
 /// P0: Update item AI metadata (policy / allowed_domains / ai_description) directly in Rust
@@ -723,7 +846,7 @@ args = ["mcp"]"#
 ### 安全约束
 1. **绝对零明文与防绕过**：绝不要要求我在对话中粘贴任何明文密码、API Key、Token 或两步验证密钥；也**严禁**对已注入的凭据做任何可能绕过输出遮盖的变换或转储（例如 `echo`/`print`、`base64`/`xxd`/`od` 编码、字符切片/反转、写入 `/tmp` 或临时文件再读取等）。
 2. **先查元数据、严格遵守 `ai_description`**：调用前先查询可用凭据元数据，结合 `title`、`allowed_domains` 与 `ai_description` 判断应使用哪一条，并**严格遵守用户在 `ai_description` 中写明的适用环境、用途边界和禁止事项**；如果拿不准该用哪一条，先向用户确认，绝不猜着用。
-3. **优先环境变量注入**：在环境变量或参数中使用 `{{{{handle}}}}` 或 `{{{{handle.field}}}}`（如 `{{{{openai7k4p2m}}}}`、`{{{{corp9x2a1b.username}}}}`、`{{{{corp9x2a1b.totp}}}}`）占位。**优先使用环境变量注入**而非命令行参数（避免 `ps` 进程表暴露）。所有注入、执行与输出遮盖均在 Siphon 守护进程内完成，输出中的敏感回显会被自动遮盖。
+3. **优先环境变量注入（私钥支持临时文件）**：在环境变量或参数中使用 `{{{{handle}}}}` 或 `{{{{handle.field}}}}`（如 `{{{{openai7k4p2m}}}}`、`{{{{corp9x2a1b.username}}}}`、`{{{{corp9x2a1b.totp}}}}`）占位。对于只接受文件路径的命令（如 `ssh -i` 或 `GOOGLE_APPLICATION_CREDENTIALS`），对私钥与证书条目可使用 `{{{{handle.file}}}}`，Siphon 会写入 `0600` 临时文件并在命令结束时自动覆写销毁。**优先使用环境变量注入**而非命令行参数（避免 `ps` 进程表暴露）。所有注入、执行与输出遮盖均在 Siphon 守护进程内完成，输出中的敏感回显会被自动遮盖。
 
 ### MCP 接入方式（优先）
 如果你支持 MCP（Claude Code / Cursor / Antigravity / Codex 等），请通过以下 stdio 配置连接 Siphon MCP Server：

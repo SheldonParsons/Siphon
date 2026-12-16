@@ -510,7 +510,7 @@ export function SettingsView({
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="min-w-0">
             <div className="text-base font-medium text-ink flex items-center gap-2">
-              <span>Siphon v{updateInfo?.current_version ?? "1.0.0"}</span>
+              <span>Siphon v{updateInfo?.current_version ?? "1.0.1"}</span>
               {updateInfo?.available && updateInfo.latest_version && (
                 <span className="h-5 px-2 rounded-full bg-bad-soft text-bad text-xs font-medium inline-flex items-center">
                   新版本 v{updateInfo.latest_version}

@@ -35,6 +35,11 @@ export const CATEGORIES: Record<
     desc: "每 30 秒刷新一次的 6 位动态码",
     example: "拖入二维码即可",
   },
+  key_cert: {
+    label: "私钥与证书",
+    desc: "SSH 私钥、签名密钥、.pem / .p12 / JSON",
+    example: "支持文件导入与导出",
+  },
   infra: {
     label: "服务器与设备",
     desc: "主机、数据库、SSH、路由器",
@@ -107,6 +112,8 @@ export function itemSubtitle(rec: ItemRecord): string {
     info = m.username || extractHost(m.url) || m.provider || null;
   } else if (rec.category === "totp") {
     info = m.username || m.provider || extractHost(m.url) || null;
+  } else if (rec.category === "key_cert") {
+    info = m.key_filename || m.key_format || (m.is_binary ? "二进制证书" : "私钥");
   } else if (rec.category === "kv") {
     if (m.custom_keys.length > 0) info = `${m.custom_keys.length} 个字段`;
     else info = m.provider || extractHost(m.url) || null;
@@ -224,6 +231,8 @@ export function categoryAlnumPrefix(cat: Category): string {
       return "token";
     case "totp":
       return "totp";
+    case "key_cert":
+      return "key";
     case "infra":
       return "server";
     case "kv":

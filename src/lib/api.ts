@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-export type Category = "login" | "api_key" | "token" | "totp" | "infra" | "kv";
+export type Category = "login" | "api_key" | "token" | "totp" | "key_cert" | "infra" | "kv";
 export type Lifecycle = "long_term" | "mid_term" | "short_term";
 export type AiPolicy = "deny" | "confirm" | "silent";
 export type TotpAlgorithm = "SHA1" | "SHA256" | "SHA512";
@@ -39,6 +39,13 @@ export interface ItemMeta {
   has_totp: boolean;
   ttl_seconds?: number | null;
   custom_keys: string[];
+  key_filename?: string | null;
+  key_format?: string | null;
+  is_binary?: boolean;
+  public_key?: string | null;
+  key_fingerprint?: string | null;
+  key_bytes?: number | null;
+  key_lines?: number | null;
 }
 
 export interface ItemSecret {
@@ -172,6 +179,7 @@ export const api = {
     invoke<string>("reveal_item_field", { id, fieldKey }),
   copyItemField: (id: string, fieldKey: string) =>
     invoke<number>("copy_item_field", { id, fieldKey }),
+  exportKeyFile: (id: string) => invoke<string>("export_key_file", { id }),
   patchItemAiMeta: (params: {
     id: string;
     aiVisible: boolean;

@@ -3,9 +3,11 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
+  FileKey2,
   HelpCircle,
   Info,
   KeyRound,
@@ -74,6 +76,8 @@ function CatMiniIcon({ category }: { category: Category }) {
       return <Clock className={cls} />;
     case "totp":
       return <Shield className={cls} />;
+    case "key_cert":
+      return <FileKey2 className={cls} />;
     case "infra":
       return <Server className={cls} />;
     case "kv":
@@ -548,6 +552,123 @@ export function DetailPane({
         }
         break;
 
+      case "key_cert": {
+        const plainKey = revealedVals["primary"];
+        const isBinary = Boolean(meta.is_binary);
+        rows.push(
+          <div key="key-cert-primary" className="px-4 py-3.5 border-b border-line last:border-b-0">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap mb-1">
+                  <span className="text-sm text-ink-2">
+                    {isBinary ? "二进制密钥 / 证书文件" : "私钥 / 证书正文"}
+                  </span>
+                  {meta.key_filename && (
+                    <span className="px-2 py-0.5 rounded-md bg-window border border-line font-mono text-xs text-ink">
+                      {meta.key_filename}
+                    </span>
+                  )}
+                </div>
+                <div className="text-sm font-medium text-ink">
+                  {primaryMasked || (isBinary ? "二进制密钥" : "已保存私钥")}
+                </div>
+                {meta.key_fingerprint && (
+                  <div className="mt-1 font-mono text-xs text-ink-3">
+                    指纹：{meta.key_fingerprint}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {!isBinary && masked?.has_primary && (
+                  <button
+                    type="button"
+                    onClick={() => toggleReveal("primary")}
+                    title={plainKey !== undefined ? "隐藏原文" : "查看原文"}
+                    aria-label={plainKey !== undefined ? "隐藏原文" : "查看原文"}
+                    className={PLAIN_ICON_BTN_CLS}
+                  >
+                    {plainKey !== undefined ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                )}
+                {masked?.has_primary && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyFromDaemon(
+                        isBinary ? "primary_base64" : "primary",
+                        isBinary ? "已复制 Base64" : "已复制私钥原文"
+                      )
+                    }
+                    title={isBinary ? "复制 Base64" : "复制私钥原文"}
+                    aria-label="复制"
+                    className={PLAIN_ICON_BTN_CLS}
+                  >
+                    <Copy className="size-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {!isBinary && plainKey !== undefined && (
+              <pre className="mt-3 p-3 rounded-xl bg-window border border-line font-mono text-xs text-ink leading-relaxed max-h-56 overflow-auto whitespace-pre select-all">
+                {plainKey}
+              </pre>
+            )}
+            {isBinary && (
+              <div className="mt-2 text-xs text-ink-3">
+                二进制文件不展示文本预览；可点右上角「复制 Base64」粘贴到 CI/Secrets，或「导出文件」还原原始文件。
+              </div>
+            )}
+          </div>
+        );
+
+        if (meta.public_key) {
+          rows.push(
+            <div key="key-cert-pubkey" className="group px-4 py-3 border-b border-line last:border-b-0">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-sm text-ink-2">对应公钥 / 证书</span>
+                <button
+                  type="button"
+                  onClick={() => copyFromDaemon("public_key", "已复制公钥")}
+                  title="复制公钥"
+                  aria-label="复制公钥"
+                  className={PLAIN_ICON_BTN_CLS}
+                >
+                  <Copy className="size-4" />
+                </button>
+              </div>
+              <pre className="font-mono text-xs text-ink leading-relaxed max-h-24 overflow-auto whitespace-pre-wrap break-all select-all">
+                {meta.public_key}
+              </pre>
+            </div>
+          );
+        }
+
+        if (record.expires_at) {
+          const expDate = new Date(record.expires_at * 1000).toISOString().slice(0, 10);
+          const certTtl = formatTtl(record.expires_at, null, nowSec);
+          rows.push(
+            <div key="key-cert-expiry" className="px-4 py-3 border-b border-line last:border-b-0 flex items-center justify-between text-sm">
+              <span className="text-ink-2">到期日期</span>
+              <span className={`tabular font-medium ${certTtl.cls}`}>
+                {expDate} · {certTtl.expired ? "已过期" : `还剩 ${certTtl.text}`}
+              </span>
+            </div>
+          );
+        }
+
+        customFields.forEach((f, idx) => {
+          const label = f.key.toLowerCase() === "passphrase" ? "密码短语 Passphrase" : f.key || `字段 ${idx + 1}`;
+          rows.push(
+            renderFieldRow(`kc-${idx}`, label, f.display_value, {
+              isSecret: f.is_secret,
+              backendFieldKey: f.is_secret ? `cf:${idx}` : undefined,
+              mono: true,
+            })
+          );
+        });
+        break;
+      }
+
       case "infra":
         if (meta.host) {
           const addr = meta.port ? `${meta.host}:${meta.port}` : meta.host;
@@ -650,8 +771,8 @@ export function DetailPane({
         break;
     }
 
-    // Extra custom fields on non-kv categories
-    if (record.category !== "kv" && customFields.length) {
+    // Extra custom fields on categories that don't render customFields inline
+    if (record.category !== "kv" && record.category !== "key_cert" && customFields.length) {
       customFields.forEach((f, idx) => {
         rows.push(
           renderFieldRow(`cf-${idx}`, f.key || `自定义字段 ${idx + 1}`, f.display_value, {
@@ -816,6 +937,33 @@ export function DetailPane({
                 复制为 .env
               </button>
             )}
+            {record.category === "key_cert" && masked?.has_primary && (
+              <div className="ml-auto flex items-center gap-1 -mr-2">
+                <button
+                  type="button"
+                  onClick={() => copyFromDaemon("primary_base64", "已复制 Base64")}
+                  className="focus-glow inline-flex items-center gap-1.5 text-sm text-ink-2 hover:text-ink px-2 py-1 rounded-lg hover:bg-hover transition cursor-pointer"
+                >
+                  <Copy className="size-3.5" />
+                  复制 Base64
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const savedPath = await api.exportKeyFile(record.id);
+                      onToast("已导出文件（权限 0600）", savedPath);
+                    } catch (e) {
+                      onToast("导出失败", String(e));
+                    }
+                  }}
+                  className="focus-glow inline-flex items-center gap-1.5 text-sm text-ink-2 hover:text-ink px-2 py-1 rounded-lg hover:bg-hover transition cursor-pointer"
+                >
+                  <Download className="size-3.5" />
+                  导出文件
+                </button>
+              </div>
+            )}
           </div>
           <div className="rounded-2xl bg-group">{renderCredentials()}</div>
         </section>
@@ -908,6 +1056,33 @@ export function DetailPane({
                     )}
                   </button>
                 </div>
+
+                {record.category === "key_cert" && effectiveRef && (
+                  <div className="border-t border-line px-4 py-3 flex items-center gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm text-ink-2 mb-1">临时文件引用（供 ssh -i 等路径参数）</div>
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <RefChip
+                          name={`${effectiveRef}.file`}
+                          onClick={() => onCopy(`{{${effectiveRef}.file}}`, "已复制临时文件引用", false)}
+                          title="点击复制临时文件引用"
+                        />
+                        <span className="text-xs text-ink-3">
+                          执行前写入 0600 临时文件，命令结束立即归零销毁
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onCopy(`{{${effectiveRef}.file}}`, "已复制临时文件引用", false)}
+                      title="复制临时文件引用"
+                      aria-label="复制临时文件引用"
+                      className={PLAIN_ICON_BTN_CLS}
+                    >
+                      <Copy className="size-4" />
+                    </button>
+                  </div>
+                )}
 
                 <div className="border-t border-line px-4 py-3.5">
                   <div className="text-sm text-ink-2 mb-2">只允许发送到这些网站</div>

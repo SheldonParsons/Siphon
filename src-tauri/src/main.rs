@@ -71,6 +71,7 @@ fn main() {
             commands::get_item_masked,
             commands::reveal_item_field,
             commands::copy_item_field,
+            commands::export_key_file,
             commands::patch_item_ai_meta,
             commands::get_item_detail,
             commands::upsert_item,

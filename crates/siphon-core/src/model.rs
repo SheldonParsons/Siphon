@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+pub const MAX_KEY_CERT_BYTES: usize = 256 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
@@ -8,6 +10,7 @@ pub enum Category {
     ApiKey,
     Token,
     Totp,
+    KeyCert,
     Infra,
     Kv,
 }
@@ -19,6 +22,7 @@ impl Category {
             Self::ApiKey => "api_key",
             Self::Token => "token",
             Self::Totp => "totp",
+            Self::KeyCert => "key_cert",
             Self::Infra => "infra",
             Self::Kv => "kv",
         }
@@ -30,6 +34,7 @@ impl Category {
             "api_key" => Self::ApiKey,
             "token" => Self::Token,
             "totp" => Self::Totp,
+            "key_cert" => Self::KeyCert,
             "infra" => Self::Infra,
             _ => Self::Kv,
         }
@@ -163,6 +168,20 @@ pub struct ItemMeta {
     pub ttl_seconds: Option<i64>,
     #[serde(default)]
     pub custom_keys: Vec<String>,
+    #[serde(default)]
+    pub key_filename: Option<String>,
+    #[serde(default)]
+    pub key_format: Option<String>,
+    #[serde(default)]
+    pub is_binary: bool,
+    #[serde(default)]
+    pub public_key: Option<String>,
+    #[serde(default)]
+    pub key_fingerprint: Option<String>,
+    #[serde(default)]
+    pub key_bytes: Option<usize>,
+    #[serde(default)]
+    pub key_lines: Option<usize>,
 }
 
 /// Secret payload (encrypted separately, decrypted strictly on-demand & zeroized after use).
@@ -253,6 +272,13 @@ impl ItemRecord {
         if self.meta.port.is_some() { fields.push("port".into()); }
         if self.meta.mac_address.is_some() { fields.push("mac_address".into()); }
         if self.meta.has_totp || self.category == Category::Totp { fields.push("totp".into()); }
+        if self.category == Category::KeyCert {
+            fields.push("file".into());
+            fields.push("base64".into());
+            if self.meta.public_key.as_deref().is_some_and(|s| !s.is_empty()) {
+                fields.push("public_key".into());
+            }
+        }
         for k in &self.meta.custom_keys {
             if !fields.contains(k) {
                 fields.push(k.clone());

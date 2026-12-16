@@ -37,41 +37,70 @@ impl Redactor {
             replacements.push(format!("[REDACTED:{label}]"));
         };
 
+        const MAX_MULTI_VARIANT_LEN: usize = 16 * 1024;
+        const MIN_LINE_SECRET_LEN: usize = 16;
+
         for t in targets {
             let v = t.value.as_str();
             if v.len() < MIN_SECRET_LEN {
                 continue;
             }
             add(v.to_string(), &t.label);
+            if v.contains('\n') {
+                // Also register normalized LF/CRLF variants and individual PEM/key body lines
+                // so partial leaks (e.g. a few lines of a private key) are still redacted.
+                let lf = v.replace("\r\n", "\n");
+                if lf != v {
+                    add(lf.clone(), &t.label);
+                }
+                for line in lf.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.len() < MIN_LINE_SECRET_LEN {
+                        continue;
+                    }
+                    if trimmed.starts_with("-----BEGIN ")
+                        || trimmed.starts_with("-----END ")
+                        || trimmed.starts_with("untrusted comment:")
+                        || trimmed.starts_with("Proc-Type:")
+                        || trimmed.starts_with("DEK-Info:")
+                    {
+                        continue;
+                    }
+                    add(trimmed.to_string(), &t.label);
+                }
+            }
             add(base64_encode(v.as_bytes(), false, true), &t.label);
-            add(base64_encode(v.as_bytes(), false, false), &t.label);
-            add(base64_encode(v.as_bytes(), true, false), &t.label);
 
-            // F-10: `echo "$KEY" | base64` appends a trailing LF (`\n`) before encoding
-            let mut with_nl = Zeroizing::new(Vec::with_capacity(v.len() + 1));
-            with_nl.extend_from_slice(v.as_bytes());
-            with_nl.push(b'\n');
-            add(base64_encode(&with_nl, false, true), &t.label);
-            add(base64_encode(&with_nl, false, false), &t.label);
+            if v.len() <= MAX_MULTI_VARIANT_LEN {
+                add(base64_encode(v.as_bytes(), false, false), &t.label);
+                add(base64_encode(v.as_bytes(), true, false), &t.label);
 
-            // F-10: Hex encoding (lowercase + uppercase, e.g. `xxd -p`, `od`, `printf`)
-            let hex_lo = hex_encode(v.as_bytes());
-            let hex_hi = hex_lo.to_ascii_uppercase();
-            add(hex_lo, &t.label);
-            add(hex_hi, &t.label);
+                // F-10: `echo "$KEY" | base64` appends a trailing LF (`\n`) before encoding
+                let mut with_nl = Zeroizing::new(Vec::with_capacity(v.len() + 1));
+                with_nl.extend_from_slice(v.as_bytes());
+                with_nl.push(b'\n');
+                add(base64_encode(&with_nl, false, true), &t.label);
+                add(base64_encode(&with_nl, false, false), &t.label);
 
-            add(url_encode(v, true), &t.label);
-            add(url_encode(v, false), &t.label);
-            if let Ok(json_lit) = serde_json::to_string(v) {
-                let json_lit = Zeroizing::new(json_lit);
-                if let Some(inner) = json_lit.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                    if inner != v {
-                        add(inner.to_string(), &t.label);
+                // F-10: Hex encoding (lowercase + uppercase, e.g. `xxd -p`, `od`, `printf`)
+                let hex_lo = hex_encode(v.as_bytes());
+                let hex_hi = hex_lo.to_ascii_uppercase();
+                add(hex_lo, &t.label);
+                add(hex_hi, &t.label);
+
+                add(url_encode(v, true), &t.label);
+                add(url_encode(v, false), &t.label);
+                if let Ok(json_lit) = serde_json::to_string(v) {
+                    let json_lit = Zeroizing::new(json_lit);
+                    if let Some(inner) = json_lit.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                        if inner != v {
+                            add(inner.to_string(), &t.label);
+                        }
                     }
                 }
             }
             if let Some(ref user) = t.pair_username {
-                if !user.is_empty() {
+                if !user.is_empty() && v.len() <= MAX_MULTI_VARIANT_LEN {
                     let combined = Zeroizing::new(format!("{user}:{v}"));
                     add(base64_encode(combined.as_bytes(), false, true), &t.label);
                     add(base64_encode(combined.as_bytes(), false, false), &t.label);
@@ -209,6 +238,42 @@ pub fn base64_encode(input: &[u8], url_safe: bool, pad: bool) -> String {
         }
     }
     out
+}
+
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err("invalid base64 character"),
+        };
+        vals.push(v);
+    }
+    if vals.len() % 4 == 1 {
+        return Err("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    for chunk in vals.chunks(4) {
+        let n0 = chunk[0] as u32;
+        let n1 = chunk[1] as u32;
+        out.push(((n0 << 2) | (n1 >> 4)) as u8);
+        if chunk.len() > 2 {
+            let n2 = chunk[2] as u32;
+            out.push((((n1 & 0x0f) << 4) | (n2 >> 2)) as u8);
+            if chunk.len() > 3 {
+                let n3 = chunk[3] as u32;
+                out.push((((n2 & 0x03) << 6) | n3) as u8);
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn url_encode(input: &str, uppercase: bool) -> String {
