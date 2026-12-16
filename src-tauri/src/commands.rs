@@ -553,28 +553,91 @@ pub fn list_audits(
     svc.list_audits(limit.unwrap_or(100)).map_err(|e| e.to_string())
 }
 
+fn is_usable_binary(p: &std::path::Path) -> bool {
+    std::fs::metadata(p).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+}
+
+fn find_bundled_cli_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let bin_name = if cfg!(windows) { "siphon.exe" } else { "siphon" };
+
+    // 1. Standard Tauri v2 externalBin location:
+    //    - macOS: Siphon.app/Contents/MacOS/siphon
+    //    - Windows: <install_dir>\siphon.exe
+    //    - cargo dev: target/debug/siphon[.exe]
+    let sibling = exe_dir.join(bin_name);
+    if is_usable_binary(&sibling) {
+        return Some(sibling);
+    }
+
+    // 2. Target-suffixed sidecar name alongside executable (fallback)
+    if let Ok(entries) = std::fs::read_dir(exe_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            let matches = if cfg!(windows) {
+                s.starts_with("siphon-") && s.ends_with(".exe")
+            } else {
+                s.starts_with("siphon-") && !s.contains('.')
+            };
+            if matches && is_usable_binary(&entry.path()) {
+                return Some(entry.path());
+            }
+        }
+    }
+
+    // 3. Development-mode fallback: staged sidecar in src-tauri/binaries or workspace target/
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Ok(entries) = std::fs::read_dir(manifest_dir.join("binaries")) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                if s.starts_with("siphon-") && is_usable_binary(&entry.path()) {
+                    return Some(entry.path());
+                }
+            }
+        }
+        if let Some(workspace_root) = manifest_dir.parent() {
+            for profile in ["release", "debug"] {
+                let p = workspace_root.join("target").join(profile).join(bin_name);
+                if is_usable_binary(&p) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 #[tauri::command]
 pub fn install_cli_to_path(window: WebviewWindow) -> Result<String, String> {
     require_main_window_label(window.label())?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bin_name = if cfg!(windows) { "siphon.exe" } else { "siphon" };
-    let source = exe
-        .parent()
-        .map(|p| p.join(bin_name))
-        .filter(|p| p.exists())
+    let source = find_bundled_cli_binary()
         .ok_or_else(|| format!("bundled '{bin_name}' binary not found alongside app executable"))?;
 
     #[cfg(unix)]
     {
         let target = PathBuf::from("/usr/local/bin/siphon");
-        if std::os::unix::fs::symlink(&source, &target).is_ok() {
-            return Ok(target.display().to_string());
+        if std::path::Path::new("/usr/local/bin").is_dir() {
+            if target.symlink_metadata().is_ok() {
+                let _ = std::fs::remove_file(&target);
+            }
+            if std::os::unix::fs::symlink(&source, &target).is_ok() {
+                return Ok(target.display().to_string());
+            }
         }
         let home = std::env::var_os("HOME").ok_or("HOME not set")?;
         let local_bin = PathBuf::from(home).join(".local/bin");
         std::fs::create_dir_all(&local_bin).map_err(|e| e.to_string())?;
         let fallback = local_bin.join("siphon");
-        let _ = std::fs::remove_file(&fallback);
+        if fallback.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&fallback);
+        }
         std::os::unix::fs::symlink(&source, &fallback).map_err(|e| e.to_string())?;
         Ok(fallback.display().to_string())
     }
@@ -584,7 +647,9 @@ pub fn install_cli_to_path(window: WebviewWindow) -> Result<String, String> {
         let bin_dir = PathBuf::from(local).join("Siphon").join("bin");
         std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
         let dest = bin_dir.join("siphon.exe");
-        std::fs::copy(&source, &dest).map_err(|e| e.to_string())?;
+        if source != dest {
+            std::fs::copy(&source, &dest).map_err(|e| e.to_string())?;
+        }
         Ok(dest.display().to_string())
     }
 }
@@ -677,10 +742,10 @@ args = ["mcp"]"#
   - 无论何种异常，**均不得改向用户索要明文凭据**。
 - **查询可用凭据元数据**：`{bin_path} list --json`
 - **查看子命令帮助**：`{bin_path} run --help`
-- **受控执行示例**（支持重复 `-e KEY=VAL`、`--cwd DIR`，所有被执行命令及其自身参数必须放在 `--` 之后）：
+- **受控执行示例**（支持重复 `-e KEY=VAL`、`--cwd DIR`，所有被执行命令及其自身参数必须放在 `--` 之后；因不经过 shell，参数中的 `$VAR` 不会展开）：
   ```bash
-  {bin_path} run -e OPENAI_API_KEY={{{{openai_key}}}} -- curl -s https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
-  {bin_path} run -e DB_USER={{{{prod_db.username}}}} -e DB_PASS={{{{prod_db.password}}}} --cwd ./scripts -- psql -h db.internal
+  {bin_path} run -- curl -s https://api.openai.com/v1/models -H "Authorization: Bearer {{{{openai_key}}}}"
+  {bin_path} run -e PGUSER={{{{prod_db.username}}}} -e PGPASSWORD={{{{prod_db.password}}}} --cwd ./scripts -- psql -h db.internal -c "select 1"
   ```
 {handles_block}"#
     );
@@ -700,13 +765,13 @@ fn detect_siphon_cli_path() -> String {
     #[cfg(unix)]
     {
         for candidate in ["/usr/local/bin/siphon"] {
-            if std::path::Path::new(candidate).exists() {
+            if is_usable_binary(std::path::Path::new(candidate)) {
                 return candidate.to_string();
             }
         }
         if let Some(home) = std::env::var_os("HOME") {
             let local = PathBuf::from(home).join(".local/bin/siphon");
-            if local.exists() {
+            if is_usable_binary(&local) {
                 return local.display().to_string();
             }
         }
@@ -715,10 +780,13 @@ fn detect_siphon_cli_path() -> String {
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let p = PathBuf::from(local).join("Siphon").join("bin").join("siphon.exe");
-            if p.exists() {
+            if is_usable_binary(&p) {
                 return p.display().to_string();
             }
         }
+    }
+    if let Some(bundled) = find_bundled_cli_binary() {
+        return bundled.display().to_string();
     }
     "siphon".to_string()
 }

@@ -4,9 +4,9 @@
   "version": "1.0.0",
   "identifier": "com.siphon.app",
   "build": {
-    "beforeDevCommand": "bun run dev",
+    "beforeDevCommand": "bun run prepare:sidecar --dev && bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
+    "beforeBuildCommand": "bun run prepare:sidecar && bun run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -18,7 +18,8 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["dmg", "nsis"],
+    "targets": ["app", "dmg", "nsis"],
+    "externalBin": ["binaries/siphon"],
     "windows": {
       "nsis": {
         "installMode": "currentUser"
