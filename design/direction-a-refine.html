@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Siphon · Direction A Refinement</title>
+<style>
+  :root{--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"SF Mono","JetBrains Mono",Consolas,monospace}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:var(--sans);background:#0B0C0E;color:#ECEDEF;padding:40px;width:1640px;-webkit-font-smoothing:antialiased}
+  h1{font-size:22px;font-weight:600;letter-spacing:-.015em}
+  .sub{font-size:12px;color:#7A7E87;margin:6px 0 30px}
+  h2{font:600 11px/1 var(--mono);letter-spacing:.1em;color:#6B6F78;text-transform:uppercase;margin:0 0 14px}
+  .row{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:40px}
+  .card{background:#121317;border:1px solid rgba(255,255,255,.07);border-radius:14px;padding:20px}
+  .card.rec{border-color:rgba(255,255,255,.22)}
+  .t{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;letter-spacing:-.01em}
+  .t em{font:500 10px var(--mono);font-style:normal;color:#6B6F78}
+  .badge{font:600 9.5px var(--mono);padding:2px 6px;border-radius:99px;background:#F2F3F5;color:#000;margin-left:auto}
+  .d{font-size:11.5px;color:#9A9EA6;line-height:1.55;margin:6px 0 14px;min-height:54px}
+  .hero{display:flex;align-items:flex-end;gap:14px}
+  .hero .big svg{width:180px;height:180px;display:block}
+  .sz{display:flex;gap:10px;align-items:flex-end}
+  .sz div{display:flex;flex-direction:column;align-items:center;gap:5px;font:9.5px var(--mono);color:#5E626B}
+  .mb{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:14px}
+  .bar{height:34px;border-radius:7px;display:flex;align-items:center;justify-content:center;gap:16px}
+  .bar.l{background:#E9E9EB;color:#000}.bar.dk{background:#26272A;color:#fff}
+  .cap{font:9.5px var(--mono);color:#5E626B;margin-top:6px;display:flex;justify-content:space-between}
+
+  /* accent cards */
+  .sw{display:flex;gap:6px;margin:12px 0}
+  .sw span{flex:1;height:30px;border-radius:6px;display:flex;align-items:flex-end;padding:4px 6px;font:9.5px var(--mono)}
+  .ui{border-radius:10px;border:1px solid var(--bd);background:var(--bg0);color:var(--t1);padding:12px;display:flex;flex-direction:column;gap:9px;font-size:11px}
+  .ui + .ui{margin-top:8px}
+  .r{display:flex;align-items:center;gap:8px}
+  .search{flex:1;height:26px;border-radius:6px;background:var(--bg2);border:1px solid var(--bd);display:flex;align-items:center;padding:0 8px;color:var(--t3);gap:6px}
+  .kbd{margin-left:auto;font:10px var(--mono);padding:1px 5px;border-radius:4px;border:1px solid var(--bd2);color:var(--t2)}
+  .chip{height:26px;padding:0 8px;border-radius:6px;border:1px solid var(--acbd);background:var(--acs);color:var(--acfg);display:flex;align-items:center;gap:5px;font-weight:500;white-space:nowrap}
+  .chip i{width:6px;height:6px;border-radius:50%;background:var(--ac)}
+  .item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;background:var(--sel);position:relative}
+  .item::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--ac)}
+  .ic{width:22px;height:22px;border-radius:6px;background:var(--bg2);border:1px solid var(--bd);display:grid;place-items:center;font-weight:600;font-size:10px;color:var(--t2)}
+  .item p+p{font-size:10px;color:var(--t3)}
+  .handle{font:10.5px var(--mono);padding:2px 7px;border-radius:5px;background:var(--acs);border:1px solid var(--acbd);color:var(--acfg)}
+  .tog{width:26px;height:15px;border-radius:99px;background:var(--ac);position:relative;margin-left:auto}
+  .tog::after{content:"";position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:var(--acink)}
+  .seg{display:flex;padding:2px;border-radius:6px;background:var(--bg2);border:1px solid var(--bd);flex:1}
+  .seg span{flex:1;text-align:center;padding:3px 0;border-radius:4px;color:var(--t2);font-size:10px;display:flex;justify-content:center;align-items:center;gap:4px}
+  .seg span.on{background:var(--bg0);color:var(--t1);box-shadow:0 0 0 1px var(--bd2)}
+  .seg i{width:5px;height:5px;border-radius:50%}
+  .btn{font-size:10.5px;padding:5px 10px;border-radius:6px;border:1px solid var(--bd2);color:var(--t2);white-space:nowrap}
+  .btn.p{background:var(--ac);color:var(--acink);border-color:transparent;font-weight:600}
+  .totp{font:600 15px var(--mono);letter-spacing:.12em}
+  .focus{box-shadow:0 0 0 1px var(--bg0),0 0 0 3px var(--ring)}
+  .note{font-size:11px;color:#9A9EA6;line-height:1.55;margin-top:12px}
+  .note b{color:#ECEDEF}
+</style>
+</head>
+<body>
+<h1>Siphon · 方向 A 精修</h1>
+<p class="sub">保留「石墨底 + 白色 monoline S」骨架，重做 S 的结构语义与强调色 · 全部为手写 SVG 路径</p>
+
+<h2>01 · Logo 结构 4 选 1（统一用 Ember 演示）</h2>
+<div class="row" id="logos"></div>
+
+<h2>02 · 强调色 4 选 1（套用在 A2 管道 S 上）</h2>
+<div class="row" id="accents"></div>
+
+<script>
+let uid = 0;
+const FG = '#F2F3F5';
+const G  = 'M694 300H442a106 106 0 0 0 0 212h140a106 106 0 0 1 0 212H330';
+const R  = 'M700 300H384a60 60 0 0 0-60 60v92a60 60 0 0 0 60 60h256a60 60 0 0 1 60 60v92a60 60 0 0 1-60 60H324';
+const MASK = (id, inner) => `<mask id="m${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect width="1024" height="1024" fill="#fff"/>${inner}</mask>`;
+
+function tile(glyph, small){
+  const id = uid++;
+  const sq = small ? 'x="40" y="40" width="944" height="944" rx="212"' : 'x="100" y="100" width="824" height="824" rx="186"';
+  const hl = small ? 'x="42" y="42" width="940" height="940" rx="210"' : 'x="101.5" y="101.5" width="821" height="821" rx="184.5"';
+  return `<svg viewBox="0 0 1024 1024"><defs>
+    <linearGradient id="g${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2D3038"/><stop offset="1" stop-color="#131519"/></linearGradient>
+    <linearGradient id="h${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".4" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+    <rect ${sq} fill="url(#g${id})"/><rect ${hl} fill="none" stroke="url(#h${id})" stroke-width="${small?6:3}"/>
+    <g ${small ? 'transform="translate(512 512) scale(1.12) translate(-512 -512)"' : ''}>${glyph}</g></svg>`;
+}
+
+/* ---------- 4 glyph structures ---------- */
+const L = {
+  A1: (ac, k=1) => `
+    <path d="M694 300H442a106 106 0 0 0 0 212h140a106 106 0 0 1 0 212" fill="none" stroke="${FG}" stroke-width="${72*k}" stroke-linecap="round"/>
+    <path d="M${k>1?466:488} 724H330" stroke="${ac}" stroke-width="${72*k}" stroke-linecap="round"/>`,
+  A2: (ac, k=1) => {
+    if (k > 1) return L.A1(ac, k);
+    const id = uid++;
+    return `${MASK(id, `<path d="${G}" fill="none" stroke="#000" stroke-width="50" stroke-linecap="round"/>`)}
+    <g transform="translate(512 512) scale(.9) translate(-512 -512)">
+      <path d="${G}" fill="none" stroke="${FG}" stroke-width="122" stroke-linecap="round" mask="url(#m${id})"/>
+      <path d="${G}" pathLength="100" fill="none" stroke="${ac}" stroke-width="50" stroke-linecap="round" stroke-dasharray="30 200" stroke-dashoffset="-70"/>
+    </g>`;
+  },
+  A3: (ac, k=1) => {
+    const id = uid++, m = 68*k, p = 44*k;
+    return `${MASK(id, `<rect x="${512-m}" y="${512-m}" width="${2*m}" height="${2*m}" rx="${30*k}" fill="#000"/>`)}
+    <path d="${R}" fill="none" stroke="${FG}" stroke-width="${64*k}" stroke-linecap="round" mask="url(#m${id})"/>
+    <rect x="${512-p}" y="${512-p}" width="${2*p}" height="${2*p}" rx="${20*k}" fill="${ac}"/>`;
+  },
+  A4: (ac, k=1) => `<g transform="translate(0 -60)">
+    <path d="M694 420V360a60 60 0 0 0-60-60H442a106 106 0 0 0 0 212h140a106 106 0 0 1 0 212H${k>1?440:420}" fill="none" stroke="${FG}" stroke-width="${64*k}" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(352 820) scale(${k}) translate(-352 -820)"><path d="M352 748c26 30 40 54 40 72a40 40 0 0 1-80 0c0-18 14-42 40-72z" fill="${ac}"/></g></g>`,
+};
+
+/* ---------- menubar template glyphs (22×22, currentColor) ---------- */
+const S = 'fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"';
+const BADGE = '<circle cx="18.6" cy="4.4" r="2.4" fill="currentColor"/>';
+const G22 = 'M16 5H9a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H6';
+const MB = {
+  A1: s => `<path d="M16 5H9a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6" ${S} stroke-width="1.7" ${s==='lock'?'opacity=".5"':''}/>` +
+           (s==='lock' ? `<path d="M7.6 15.4v3.2" ${S} stroke-width="1.7"/>` : `<path d="M10.4 17H6" ${S} stroke-width="1.7"/>`) + (s==='pend'?BADGE:''),
+  A2: s => { const id = uid++; return `<mask id="m${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="22" height="22"><rect width="22" height="22" fill="#fff"/><path d="${G22}" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></mask>
+           <path d="${G22}" ${S} stroke-width="4.2" mask="url(#m${id})"/>` +
+           (s==='lock' ? '' : `<path d="${G22}" pathLength="100" ${S} stroke-width="1.7" stroke-dasharray="30 200" stroke-dashoffset="-70"/>`) + (s==='pend'?BADGE:''); },
+  A3: s => { const id = uid++; return `<mask id="m${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="22" height="22"><rect width="22" height="22" fill="#fff"/><rect x="8.4" y="8.4" width="5.2" height="5.2" rx="1.2" fill="#000"/></mask>
+           <path d="M16.5 5H8.2a1.7 1.7 0 0 0-1.7 1.7v2.6a1.7 1.7 0 0 0 1.7 1.7h5.6a1.7 1.7 0 0 1 1.7 1.7v2.6a1.7 1.7 0 0 1-1.7 1.7H5.5" ${S} stroke-width="1.7" mask="url(#m${id})"/>` +
+           (s==='lock' ? '<rect x="9.7" y="9.7" width="2.6" height="2.6" rx=".6" fill="none" stroke="currentColor" stroke-width=".9"/>' : '<rect x="9.5" y="9.5" width="3" height="3" rx=".7" fill="currentColor"/>') + (s==='pend'?BADGE:''); },
+  A4: s => `<path d="M15.5 7.6V6.3a1.8 1.8 0 0 0-1.8-1.8H9a2.75 2.75 0 0 0 0 5.5h4a2.75 2.75 0 0 1 0 5.5H8.6" ${S} stroke-width="1.6"/>` +
+           (s==='lock' ? `<path d="M7.4 13.9v3.2" ${S} stroke-width="1.6"/>` : '<path d="M6.4 16.7c.9 1 1.5 1.9 1.5 2.6a1.5 1.5 0 0 1-3 0c0-.7.6-1.6 1.5-2.6z" fill="currentColor"/>') + (s==='pend'?BADGE:''),
+};
+const mbsvg = (k, s) => `<svg viewBox="0 0 22 22" width="22" height="22">${MB[k](s)}</svg>`;
+const sized = (svg, px) => svg.replace('<svg ', `<svg width="${px}" height="${px}" style="display:block" `);
+
+const EMBER = '#FF6B3D';
+const LOGOS = [
+  ['A1','Outlet 出口着色','S 本身保持中性白，只有最后一段「出口」被强调色点亮：凭据离开保险库那一刻才被看见，且只在受控出口。最克制，替代了原先像句号的圆点。'],
+  ['A2','Pipe 空心管道','S 变成有内壁的真实管道，强调色是管内流到出口的那一截「液体」。最直白地讲清虹吸 + 管道 + 零暴露；锁定态 = 空管。16px 自动降级为 A1 实心版。'],
+  ['A3','Packet 数据包','直角走线的 S 像精密布线，中间一个被「隔离带」包围的方块 = 正在传输的凭据句柄。最工程、最像 Linear / Raycast 的几何语言。'],
+  ['A4','Siphon 吸入 + 滴出','右上起笔先向下伸出一段「吸入腿」，尾端落下一滴：把虹吸的物理过程画完整。最具叙事性，但元素最多。'],
+];
+document.getElementById('logos').innerHTML = LOGOS.map(([k,name,desc]) => `
+  <div class="card ${k==='A2'?'rec':''}">
+    <div class="t">${name}<em>${k}</em>${k==='A2'?'<span class="badge">推荐</span>':''}</div>
+    <p class="d">${desc}</p>
+    <div class="hero"><div class="big">${tile(L[k](EMBER))}</div>
+      <div class="sz"><div>${sized(tile(L[k](EMBER)),64)}64</div><div>${sized(tile(L[k](EMBER,1.35),true),32)}32</div><div>${sized(tile(L[k](EMBER,1.6),true),16)}16</div></div></div>
+    <div class="mb"><div class="bar l">${['n','lock','pend'].map(s=>mbsvg(k,s)).join('')}</div><div class="bar dk">${['n','lock','pend'].map(s=>mbsvg(k,s)).join('')}</div></div>
+    <div class="cap"><span>菜单栏 · 常规 / 锁定 / 待审批</span><span>Template #000</span></div>
+  </div>`).join('');
+
+/* ---------- accents ---------- */
+const DARK  = {bg0:'#0E0F11',bg1:'#15161A',bg2:'#1C1E23',bd:'rgba(255,255,255,.07)',bd2:'rgba(255,255,255,.13)',t1:'#ECEDEF',t2:'#A1A4AB',t3:'#6B6F78',sel:'rgba(255,255,255,.06)'};
+const LIGHT = {bg0:'#FFFFFF',bg1:'#F6F7F8',bg2:'#EEF0F2',bd:'rgba(0,0,0,.08)',bd2:'rgba(0,0,0,.13)',t1:'#16181C',t2:'#5B5F67',t3:'#8E9299',sel:'rgba(0,0,0,.045)'};
+const ACC = [
+  {k:'Ember 余烬橙', d:{ac:'#FF6B3D',ink:'#1A0904',fg:'#FF8A63',a:'rgba(255,107,61,'}, l:{ac:'#E5531F',ink:'#fff',fg:'#C9440F',a:'rgba(229,83,31,'},
+   warn:['#EBC34B','#A67C00'], bad:['#F0524A','#D23A32'], rec:true,
+   note:'<b>暖调信号色。</b>Raycast 式的现代活力，与冷石墨形成最强对比，品牌记忆点最高；「即将过期」相应改为明黄避免撞色。'},
+  {k:'Azure 冰川蓝', d:{ac:'#4DA3FF',ink:'#03111F',fg:'#7DBBFF',a:'rgba(77,163,255,'}, l:{ac:'#1A73E0',ink:'#fff',fg:'#155FBA',a:'rgba(26,115,224,'},
+   warn:['#E9A23B','#B26B00'], bad:['#F0524A','#D23A32'],
+   note:'<b>系统原生感。</b>与 macOS / Windows 默认强调色同族，最稳、最「可信」，但辨识度与个性最弱。'},
+  {k:'Lime 电光青柠', d:{ac:'#C8F560',ink:'#131A03',fg:'#D3F87F',a:'rgba(200,245,96,'}, l:{ac:'#5A8A06',ink:'#fff',fg:'#4A7300',a:'rgba(90,138,6,'},
+   warn:['#F2A93B','#B26B00'], bad:['#FF5A4E','#D23A32'],
+   note:'<b>最新潮。</b>偏黄的冷青柠，和旧式薄荷绿完全不同；暗色下非常锐利，浅色模式需降为橄榄绿以保证对比度。'},
+  {k:'Titanium 钛白', d:{ac:'#F2F3F5',ink:'#0E0F11',fg:'#F2F3F5',a:'rgba(242,243,245,'}, l:{ac:'#16181C',ink:'#fff',fg:'#16181C',a:'rgba(22,24,28,'},
+   warn:['#EBB04B','#B26B00'], bad:['#F0524A','#D23A32'],
+   note:'<b>无彩单色。</b>把 C 方案的纯粹嫁接到 A：强调 = 白 / 黑，颜色全部留给状态。最高级冷峻，但缺少品牌色。'},
+];
+function vars(base, a, warn, bad){
+  return Object.entries(base).map(([k,v])=>`--${k}:${v}`).join(';') +
+    `;--ac:${a.ac};--acink:${a.ink};--acfg:${a.fg};--acs:${a.a}.1);--acbd:${a.a}.3);--ring:${a.a}.55);--warn:${warn};--bad:${bad}`;
+}
+const UI = (ac) => `
+  <div class="r"><div class="search">⌕ 搜索条目、句柄… <span class="kbd">⌘K</span></div><div class="chip"><i></i>AI 可见</div></div>
+  <div class="item"><div class="ic">O</div><div style="flex:1"><p>OpenAI · Prod</p><p>sk-proj-…a91F</p></div>
+     <span style="font:10px var(--mono);color:var(--warn)">2h 14m</span></div>
+  <div class="r"><span class="handle">{{openai_key}}</span><span class="tog"></span></div>
+  <div class="r"><div class="seg"><span class="on"><i style="background:var(--ac)"></i>Silent</span><span><i style="background:var(--warn)"></i>Confirm</span><span><i style="background:var(--bad)"></i>Deny</span></div></div>
+  <div class="r"><span class="totp">482 913</span>
+     <svg width="18" height="18" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--bd2)" stroke-width="2"/><circle cx="10" cy="10" r="8" fill="none" stroke="var(--ac)" stroke-width="2" stroke-dasharray="50.3" stroke-dashoffset="18" transform="rotate(-90 10 10)" stroke-linecap="round"/></svg>
+     <span class="btn" style="margin-left:auto">拒绝</span><span class="btn p focus">仅允许本次</span></div>`;
+document.getElementById('accents').innerHTML = ACC.map(c => `
+  <div class="card ${c.rec?'rec':''}">
+    <div class="t">${c.k}${c.rec?'<span class="badge">推荐</span>':''}</div>
+    <div class="hero" style="margin-top:12px"><div class="big" style="--x:0">${sized(tile(L.A2(c.d.ac)),132)}</div>
+      <div class="sz"><div>${sized(tile(L.A2(c.d.ac,1.35),true),32)}32</div><div>${sized(tile(L.A2(c.d.ac,1.6),true),16)}16</div></div></div>
+    <div class="sw"><span style="background:${c.d.ac};color:${c.d.ink}">${c.d.ac}</span><span style="background:${c.l.ac};color:${c.l.ink}">${c.l.ac}</span></div>
+    <div class="ui" style="${vars(DARK,c.d,c.warn[0],c.bad[0])}">${UI()}</div>
+    <div class="ui" style="${vars(LIGHT,c.l,c.warn[1],c.bad[1])}">${UI()}</div>
+    <p class="note">${c.note}</p>
+  </div>`).join('');
+</script>
+</body>
+</html>

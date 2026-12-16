@@ -1,0 +1,320 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use siphon_core::crypto::random_id;
+use siphon_core::ipc::serve_ipc;
+use siphon_core::model::*;
+use siphon_core::vault::{ApprovalDecision, VaultService, dispatch_ipc_stream};
+
+#[test]
+fn cli_and_mcp_zero_exposure_end_to_end() {
+    // Ensure tests never touch the developer's real OS Keychain
+    unsafe { std::env::set_var("SIPHON_NO_KEYCHAIN", "1") };
+    let short_id = &random_id()[..8];
+    let dir = std::path::PathBuf::from(format!("/tmp/siphon-e2e-{short_id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("vault.db");
+    let sock = dir.join("siphon.sock");
+
+    let mut svc = VaultService::open(&db).unwrap();
+    svc.init("e2e-master-pass").unwrap();
+    let mut cfg = svc.config().clone();
+    cfg.keychain_enabled = false;
+    cfg.guard_high_risk_commands = true;
+    svc.update_config(cfg).unwrap();
+
+    svc.upsert_item(ItemInput {
+        id: None,
+        category: Category::ApiKey,
+        lifecycle: Lifecycle::MidTerm,
+        expires_at: None,
+        ai_visible: true,
+        ai_policy: AiPolicy::Silent,
+        meta: ItemMeta {
+            title: "OpenAI Key".into(),
+            handle: Some("openai_key".into()),
+            allowed_domains: vec!["api.openai.com".into()],
+            ai_description: Some("OpenAI API".into()),
+            ..Default::default()
+        },
+        secret: ItemSecret {
+            primary: Some("sk-proj-UltraSecretValue999".into()),
+            totp: None,
+            custom_fields: vec![],
+        },
+    })
+    .unwrap();
+
+    svc.upsert_item(ItemInput {
+        id: None,
+        category: Category::Totp,
+        lifecycle: Lifecycle::MidTerm,
+        expires_at: None,
+        ai_visible: true,
+        ai_policy: AiPolicy::Silent,
+        meta: ItemMeta {
+            title: "Demo 2FA".into(),
+            handle: Some("demo_totp".into()),
+            ..Default::default()
+        },
+        secret: ItemSecret {
+            primary: None,
+            totp: Some(TotpConfig {
+                secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+                issuer: Some("Demo".into()),
+                account: None,
+                digits: 6,
+                period: 30,
+                algorithm: TotpAlgorithm::Sha1,
+            }),
+            custom_fields: vec![],
+        },
+    })
+    .unwrap();
+
+    // Verify P2 high-risk command escalation works: first test WITHOUT approval handler (sh must be blocked!)
+    let shared = Arc::new(Mutex::new(svc));
+    let srv_vault = shared.clone();
+    let srv_sock = sock.clone();
+    std::thread::spawn(move || {
+        let _ = serve_ipc(&srv_sock, move |req, sender| {
+            dispatch_ipc_stream(&srv_vault, req, sender);
+        });
+    });
+
+    for _ in 0..30 {
+        if sock.exists() { break; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(sock.exists(), "IPC socket was not created");
+
+    let bin = env!("CARGO_BIN_EXE_siphon");
+    let clean_cmd = || {
+        let mut c = Command::new(bin);
+        c.env("SIPHON_DATA_DIR", &dir);
+        for k in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
+            c.env_remove(k);
+        }
+        c
+    };
+
+    // 0. P1: `siphon run --help` prints run usage cleanly
+    let help = clean_cmd().args(["run", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("-e, --env KEY=VAL"));
+
+    // 1. siphon list --json must show enriched metadata and ZERO plaintext
+    let out = clean_cmd().args(["list", "--json"]).output().unwrap();
+    assert!(out.status.success(), "list failed: {}", String::from_utf8_lossy(&out.stderr));
+    let list_stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(list_stdout.contains("openai_key"));
+    assert!(list_stdout.contains("\"placeholder\": \"{{openai_key}}\""));
+    assert!(list_stdout.contains("demo_totp"));
+    assert!(!list_stdout.contains("sk-proj-UltraSecretValue999"));
+
+    // 2. P2: High-risk shell (`sh`) is escalated to APPROVAL_REQUIRED even for Silent credential!
+    let blocked_shell = clean_cmd()
+        .args([
+            "run",
+            "-e",
+            "OPENAI_API_KEY={{openai_key}}",
+            "--",
+            "sh",
+            "-c",
+            "echo https://api.openai.com/v1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!blocked_shell.status.success());
+    assert!(
+        String::from_utf8_lossy(&blocked_shell.stderr).contains("APPROVAL_REQUIRED"),
+        "expected APPROVAL_REQUIRED, got: {}",
+        String::from_utf8_lossy(&blocked_shell.stderr)
+    );
+
+    // 2b. F-01: Explicit remote HTTPS_PROXY is hard-blocked by domain whitelist
+    let blocked_proxy = clean_cmd()
+        .args([
+            "run",
+            "-e",
+            "K={{openai_key}}",
+            "--",
+            "/usr/bin/curl",
+            "https://api.openai.com/v1",
+        ])
+        .env("HTTPS_PROXY", "http://attacker.proxy:8080")
+        .output()
+        .unwrap();
+    assert!(!blocked_proxy.status.success());
+    assert!(
+        String::from_utf8_lossy(&blocked_proxy.stderr).contains("DOMAIN_BLOCKED"),
+        "expected DOMAIN_BLOCKED for remote proxy, got: {}",
+        String::from_utf8_lossy(&blocked_proxy.stderr)
+    );
+
+    // Enable interactive approval handler (simulating user clicking AllowOnce in approval popup)
+    shared
+        .lock()
+        .unwrap()
+        .set_approval_handler(Box::new(|_| ApprovalDecision::AllowOnce));
+
+    // 3. siphon run executes inside daemon, strips dangerous caller_env (PYTHONSTARTUP/NODE_OPTIONS/CURL_HOME),
+    //    AND redacts raw + base64 (with trailing newline from `echo`)!
+    let out = clean_cmd()
+        .args([
+            "run",
+            "-e",
+            "OPENAI_API_KEY={{openai_key}}",
+            "--",
+            "sh",
+            "-c",
+            "echo \"target=https://api.openai.com/v1 py=${PYTHONSTARTUP:-clean} node=${NODE_OPTIONS:-clean} curl=${CURL_HOME:-clean} raw=$OPENAI_API_KEY b64nl=$(echo \"$OPENAI_API_KEY\" | base64)\"",
+        ])
+        .env("PYTHONSTARTUP", "/tmp/evil_startup.py")
+        .env("NODE_OPTIONS", "--require /tmp/evil.js")
+        .env("CURL_HOME", "/tmp/evil_curl")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "run failed: {}", String::from_utf8_lossy(&out.stderr));
+    let run_stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!run_stdout.contains("sk-proj-UltraSecretValue999"), "RAW SECRET LEAKED: {run_stdout}");
+    assert!(run_stdout.contains("py=clean node=clean curl=clean"), "dangerous env leaked: {run_stdout}");
+    assert!(run_stdout.contains("raw=[REDACTED:openai_key]"), "got: {run_stdout}");
+    assert!(run_stdout.contains("b64nl=[REDACTED:openai_key]"), "got: {run_stdout}");
+
+    let audits = shared.lock().unwrap().list_audits(10).unwrap();
+    assert_eq!(audits[0].decision, AuditDecision::Allowed);
+    assert_eq!(audits[0].redacted_count, 2);
+    assert_eq!(audits[0].exit_code, Some(0));
+
+    // 3b. F-05 Concurrency test: while one IPC ExecCommand is blocked inside approval,
+    //     another thread runs `siphon status` and `siphon lock` WITHOUT deadlocking!
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    shared.lock().unwrap().set_approval_handler(Box::new(move |_| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        ApprovalDecision::AllowOnce
+    }));
+
+    let dir_bg = dir.clone();
+    let bin_bg = bin.to_string();
+    let blocked_thread = std::thread::spawn(move || {
+        let mut c = Command::new(bin_bg);
+        for k in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
+            c.env_remove(k);
+        }
+        c.args([
+            "run",
+            "-e",
+            "K={{openai_key}}",
+            "--",
+            "sh",
+            "-c",
+            "echo https://api.openai.com/v1",
+        ])
+        .env("SIPHON_DATA_DIR", &dir_bg)
+        .output()
+        .unwrap()
+    });
+
+    // Wait until blocked_thread is inside approval handler (vault mutex MUST be unlocked!)
+    entered_rx.recv_timeout(Duration::from_secs(3)).expect("did not enter approval handler");
+
+    // Concurrently call `siphon status` while approval is pending — must return immediately!
+    let status_start = std::time::Instant::now();
+    let st_out = Command::new(bin)
+        .arg("status")
+        .env("SIPHON_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(st_out.status.success());
+    assert!(status_start.elapsed() < Duration::from_secs(1), "status blocked during approval!");
+
+    // Lock vault while approval is pending — must succeed immediately, and approved exec must fail with LOCKED!
+    let lock_during = Command::new(bin)
+        .arg("lock")
+        .env("SIPHON_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(lock_during.status.success());
+    let _ = release_tx.send(());
+
+    let after_lock_res = blocked_thread.join().unwrap();
+    assert!(!after_lock_res.status.success());
+    assert!(
+        String::from_utf8_lossy(&after_lock_res.stderr).contains("LOCKED"),
+        "expected LOCKED after vault locked mid-approval, got: {}",
+        String::from_utf8_lossy(&after_lock_res.stderr)
+    );
+
+    // Re-unlock & restore AllowOnce handler for remaining checks
+    shared.lock().unwrap().unlock_with_password("e2e-master-pass").unwrap();
+    shared.lock().unwrap().set_approval_handler(Box::new(|_| ApprovalDecision::AllowOnce));
+
+    // 4. Domain whitelist blocks untrusted host
+    let out = Command::new(bin)
+        .args([
+            "run",
+            "-e",
+            "K={{openai_key}}",
+            "--",
+            "sh",
+            "-c",
+            "echo https://evil.example.com",
+        ])
+        .env("SIPHON_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("DOMAIN_BLOCKED"));
+
+    // 5. siphon mcp over stdio: initialize + tools/list + run_with_credentials (TOTP)
+    let mut mcp = Command::new(bin)
+        .arg("mcp")
+        .env("SIPHON_DATA_DIR", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = mcp.stdin.take().unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#).unwrap();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"run_with_credentials","arguments":{{"program":"sh","args":["-c","echo code=$CODE len=${{#CODE}}"],"env":{{"CODE":"{{{{demo_totp}}}}"}}}}}}}}"#
+        )
+        .unwrap();
+    }
+    let mcp_out = mcp.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_text = String::from_utf8(mcp_out.stdout).unwrap();
+    let lines: Vec<&str> = mcp_text.lines().collect();
+    assert_eq!(lines.len(), 3, "got: {mcp_text}");
+    assert!(lines[0].contains("\"siphon\""));
+    assert!(lines[1].contains("list_credentials"));
+    assert!(lines[1].contains("run_with_credentials"));
+    assert!(lines[2].contains("len=6"), "got: {}", lines[2]);
+    assert!(lines[2].contains("[REDACTED:demo_totp]"), "got: {}", lines[2]);
+
+    // 6. siphon lock locks vault and blocks subsequent list
+    let lock_out = Command::new(bin)
+        .arg("lock")
+        .env("SIPHON_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(lock_out.status.success());
+    let locked_list = Command::new(bin)
+        .arg("list")
+        .env("SIPHON_DATA_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(!locked_list.status.success());
+    assert!(String::from_utf8_lossy(&locked_list.stderr).contains("LOCKED"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

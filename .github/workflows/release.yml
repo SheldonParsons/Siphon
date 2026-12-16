@@ -1,0 +1,282 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v1.0.0); defaults to v<tauri.conf.json version>"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            arch_key: darwin-aarch64
+            cli_name: siphon
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            arch_key: darwin-x86_64
+            cli_name: siphon
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch_key: windows-x86_64
+            cli_name: siphon.exe
+
+    runs-on: ${{ matrix.platform }}
+    outputs:
+      release_tag: ${{ steps.meta.outputs.tag }}
+      release_version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ -n "${{ github.event.inputs.version }}" ]]; then
+            TAG="${{ github.event.inputs.version }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            TAG="v${VER}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build standalone siphon CLI
+        run: cargo build --release --target ${{ matrix.target }} -p siphon-cli
+
+      - name: Package standalone CLI archive (Unix)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p release-assets
+          tar -czf "release-assets/siphon-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" siphon
+
+      - name: Package standalone CLI archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/siphon.exe" -DestinationPath "release-assets/siphon-${{ matrix.target }}.zip"
+
+      - name: Build & sign Tauri desktop app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD || secrets.APPLE_CERTIFICATE_PASSWOR }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD || secrets.APPLE_PASSWOR }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: "Siphon ${{ steps.meta.outputs.tag }}"
+          releaseBody: "See release assets below for macOS (.dmg), Windows (.exe), and standalone `siphon` CLI binaries."
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+
+      - name: Collect platform bundles for OSS publishing
+        shell: bash
+        run: |
+          mkdir -p oss-stage/${{ matrix.arch_key }}
+          cp release-assets/* oss-stage/${{ matrix.arch_key }}/
+          BUNDLE_DIR="target/${{ matrix.target }}/release/bundle"
+          find "$BUNDLE_DIR" -maxdepth 3 -type f \( \
+            -name "*.dmg" -o \
+            -name "*.app.tar.gz" -o \
+            -name "*.app.tar.gz.sig" -o \
+            -name "*-setup.exe" -o \
+            -name "*-setup.exe.sig" \
+          \) -exec cp {} "oss-stage/${{ matrix.arch_key }}/" \;
+          ls -la "oss-stage/${{ matrix.arch_key }}/"
+
+      - name: Upload stage artifact for OSS job
+        uses: actions/upload-artifact@v4
+        with:
+          name: oss-stage-${{ matrix.arch_key }}
+          path: oss-stage/${{ matrix.arch_key }}
+          retention-days: 3
+
+      - name: Upload standalone CLI artifact to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ steps.meta.outputs.tag }}" release-assets/* --clobber
+
+  publish-oss:
+    needs: build-release
+    runs-on: ubuntu-latest
+    if: ${{ needs.build-release.result == 'success' }}
+    steps:
+      - name: Download all platform bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Generate OSS latest.json & latest-downloads.json manifests
+        env:
+          VERSION: ${{ needs.build-release.outputs.release_version }}
+          TAG: ${{ needs.build-release.outputs.release_tag }}
+          OSS_PUBLIC_BASE_URL: ${{ secrets.OSS_PUBLIC_BASE_URL || 'https://asynctest.oss-cn-shenzhen.aliyuncs.com' }}
+          OSS_PREFIX: ${{ vars.OSS_PREFIX || 'siphon' }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, hashlib, json, os, shutil
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          base_url = os.environ["OSS_PUBLIC_BASE_URL"].rstrip("/")
+          prefix = os.environ.get("OSS_PREFIX", "siphon").strip("/")
+          pub_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          rel_base = f"{base_url}/{prefix}/releases/{tag}"
+          latest_base = f"{base_url}/{prefix}/latest"
+
+          os.makedirs("publish/releases", exist_ok=True)
+          os.makedirs("publish/latest", exist_ok=True)
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def find_one(folder, pattern):
+              matches = sorted(glob.glob(os.path.join("downloaded", folder, pattern)))
+              return matches[0] if matches else None
+
+          def stage_file(src, latest_name=None):
+              if not src:
+                  return None
+              fname = os.path.basename(src)
+              shutil.copy2(src, os.path.join("publish/releases", fname))
+              entry = {
+                  "url": f"{rel_base}/{fname}",
+                  "filename": fname,
+                  "size": os.path.getsize(src),
+                  "sha256": sha256_file(src),
+              }
+              if latest_name:
+                  shutil.copy2(src, os.path.join("publish/latest", latest_name))
+                  entry["latest_url"] = f"{latest_base}/{latest_name}"
+              return entry
+
+          platforms = {}
+          for folder, key, upd_pat, dest_name in [
+              ("oss-stage-darwin-aarch64", "darwin-aarch64", "*.app.tar.gz", f"Siphon_{version}_aarch64.app.tar.gz"),
+              ("oss-stage-darwin-x86_64", "darwin-x86_64", "*.app.tar.gz", f"Siphon_{version}_x64.app.tar.gz"),
+              ("oss-stage-windows-x86_64", "windows-x86_64", "*-setup.exe", f"Siphon_{version}_x64-setup.exe"),
+          ]:
+              upd = find_one(folder, upd_pat)
+              sig = find_one(folder, f"{upd_pat}.sig")
+              if upd and sig:
+                  shutil.copy2(upd, os.path.join("publish/releases", dest_name))
+                  shutil.copy2(sig, os.path.join("publish/releases", f"{dest_name}.sig"))
+                  with open(sig, "r", encoding="utf-8") as sf:
+                      signature = sf.read().strip()
+                  platforms[key] = {
+                      "signature": signature,
+                      "url": f"{rel_base}/{dest_name}",
+                  }
+
+          latest_updater = {
+              "version": version,
+              "notes": f"Siphon {tag} release.",
+              "pub_date": pub_date,
+              "platforms": platforms,
+          }
+          with open("publish/latest.json", "w", encoding="utf-8") as f:
+              json.dump(latest_updater, f, indent=2)
+
+          downloads = {
+              "macos_arm64": stage_file(find_one("oss-stage-darwin-aarch64", "*.dmg"), "Siphon-macOS-arm64.dmg"),
+              "macos_x64": stage_file(find_one("oss-stage-darwin-x86_64", "*.dmg"), "Siphon-macOS-x64.dmg"),
+              "windows_x64": stage_file(find_one("oss-stage-windows-x86_64", "*-setup.exe"), "Siphon-Windows-x64-setup.exe"),
+              "cli_macos_arm64": stage_file(find_one("oss-stage-darwin-aarch64", "siphon-*.tar.gz")),
+              "cli_macos_x64": stage_file(find_one("oss-stage-darwin-x86_64", "siphon-*.tar.gz")),
+              "cli_windows_x64": stage_file(find_one("oss-stage-windows-x86_64", "siphon-*.zip")),
+          }
+          latest_downloads = {
+              "app": "Siphon",
+              "version": version,
+              "tag": tag,
+              "pub_date": pub_date,
+              "notes": f"Siphon {tag} release.",
+              "updater_manifest_url": f"{base_url}/{prefix}/latest.json",
+              "downloads": {k: v for k, v in downloads.items() if v is not None},
+          }
+          with open("publish/latest-downloads.json", "w", encoding="utf-8") as f:
+              json.dump(latest_downloads, f, indent=2)
+
+          print("Generated publish/latest.json and publish/latest-downloads.json")
+          PY
+
+      - name: Install Aliyun ossutil
+        run: |
+          curl -fsSL https://gosspublic.alicdn.com/ossutil/v2/2.0.3-beta.09261200/ossutil-2.0.3-beta.09261200-linux-amd64.zip -o ossutil.zip
+          unzip -q ossutil.zip
+          sudo mv ossutil-*/ossutil /usr/local/bin/ossutil
+          sudo chmod +x /usr/local/bin/ossutil
+
+      - name: Upload versioned releases, fixed latest installers & manifests to OSS
+        env:
+          TAG: ${{ needs.build-release.outputs.release_tag }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_REGION: ${{ secrets.OSS_REGION }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_PREFIX: ${{ vars.OSS_PREFIX || 'siphon' }}
+        run: |
+          REGION="${OSS_REGION}"
+          if [[ -z "${REGION}" ]]; then
+            REGION=$(echo "${OSS_ENDPOINT}" | sed -E 's#^https?://##; s#^oss-##; s#\..*$##')
+          fi
+          cat > ~/.ossutilconfig <<EOF
+          [default]
+          endpoint=${OSS_ENDPOINT}
+          region=${REGION}
+          accessKeyId=${OSS_ACCESS_KEY_ID}
+          accessKeySecret=${OSS_ACCESS_KEY_SECRET}
+          EOF
+
+          # 1. Immutable versioned release artifacts (long-lived CDN cache)
+          ossutil cp -r -f publish/releases/ "oss://${OSS_BUCKET}/${OSS_PREFIX}/releases/${TAG}/" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # 2. Fixed-URL latest installers for direct download buttons (no-cache)
+          ossutil cp -r -f publish/latest/ "oss://${OSS_BUCKET}/${OSS_PREFIX}/latest/" \
+            --cache-control "no-cache, no-store, must-revalidate"
+
+          # 3. Tauri updater manifest & Nexofolio unified latest download manifest (no-cache)
+          ossutil cp -f publish/latest.json "oss://${OSS_BUCKET}/${OSS_PREFIX}/latest.json" \
+            --cache-control "no-cache, no-store, must-revalidate" \
+            --content-type "application/json; charset=utf-8"
+          ossutil cp -f publish/latest-downloads.json "oss://${OSS_BUCKET}/${OSS_PREFIX}/latest-downloads.json" \
+            --cache-control "no-cache, no-store, must-revalidate" \
+            --content-type "application/json; charset=utf-8"

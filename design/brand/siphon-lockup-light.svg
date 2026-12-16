@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 152 40">
+  <defs><linearGradient id="t" x1="0" y1="0" x2="0" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3A3D44"/><stop offset="1" stop-color="#1A1C20"/></linearGradient></defs>
+  <rect width="40" height="40" rx="9.5" fill="url(#t)"/>
+  <rect x=".35" y=".35" width="39.3" height="39.3" rx="9.15" fill="none" stroke="#FFFFFF" stroke-opacity=".14" stroke-width=".7"/>
+  <path d="M27.6 10.85H16.95a4.575 4.575 0 0 0 0 9.15h6.1a4.575 4.575 0 0 1 0 9.15H12.4" fill="none" stroke="#F2F3F5" stroke-width="6.1" stroke-linecap="round"/>
+  <g transform="translate(49.4 4.16) scale(.66)" fill="none" stroke="#1D1D1F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26.5 10.5H11.75a6.75 6.75 0 0 0 0 13.5h8a6.75 6.75 0 0 1 0 13.5H5M37.5 20.5v17M48.5 20.5V46M76.5 10.5v27M76.5 29a8.5 8.5 0 0 1 17 0v8.5M132.5 20.5v17M132.5 29a8.5 8.5 0 0 1 17 0v8.5"/><circle cx="57" cy="29" r="8.5"/><circle cx="113" cy="29" r="8.5"/>
+    <circle cx="37.5" cy="12.5" r="3.1" stroke="none" fill="#1D1D1F"/>
+  </g>
+</svg>

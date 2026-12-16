@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Siphon</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: #ffffff; color: #1d1d1f; }
+      html[data-theme="dark"], html[data-theme="dark"] body { background: #1c1c1e; color: #f5f5f7; }
+    </style>
+    <script>
+      (function () {
+        var t = localStorage.getItem("siphon.theme");
+        if (t !== "light" && t !== "dark") {
+          t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.dataset.theme = t;
+        document.documentElement.classList.toggle("dark", t === "dark");
+      })();
+    </script>
+  </head>
+  <body class="bg-window text-ink overflow-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,254 @@
+/* ==========================================================================
+   Siphon v2 · "Calm Glass" Design Tokens · Tailwind CSS v4
+   --------------------------------------------------------------------------
+   原则（来自 Liquid Glass UI「Building a screen」+ 本项目反馈）：
+   1. 面板是素的：窗口 / 侧栏 / 列表 / 详情全部是纯色面 + 1px 发丝线，
+      不铺渐变壁纸、不做毛玻璃卡片。
+   2. 玻璃只用在「控件」上：工具栏按钮、按钮组、分段、开关、主操作、对话框。
+      工程中请直接使用 src/components/liquid-glass 里的真实组件，
+      本文件中的 .glass* 仅供 HTML 原型模拟，不要在 React 中替代真组件。
+   3. 一行一个高度：紧凑行 32 / 标准行 40；按钮间距 ≥ 8px。
+   4. 石墨黑（深色模式为钛白）是唯一强调色；绿/橙/红只表达状态。
+   ========================================================================== */
+
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --c-window: #ffffff;          /* 详情 / 对话框内容面 */
+  --c-sidebar: #f5f5f7;         /* 侧栏、工具栏 */
+  --c-list: #fbfbfc;            /* 中间列表 */
+  --c-group: #f4f4f6;           /* 分组字段卡片 */
+  --c-field: #f0f0f3;           /* 输入框底色 */
+  --c-hover: rgba(0, 0, 0, 0.04);
+  --c-press: rgba(0, 0, 0, 0.07);
+  --c-line: rgba(0, 0, 0, 0.075);
+  --c-line-strong: rgba(0, 0, 0, 0.13);
+
+  --c-ink: #1d1d1f;
+  --c-ink-2: #6e6e73;
+  --c-ink-3: #a1a1a6;
+
+  /* 强调 = 石墨黑（加密调性）：主按钮、选中、开关、焦点 */
+  --c-accent: #1c1c1e;
+  --c-on-accent: #ffffff;
+  --c-accent-ink: #1c1c1e;      /* 强调文字（链接、引用名） */
+  --c-accent-soft: rgba(28, 28, 30, 0.06);
+  --c-accent-line: rgba(28, 28, 30, 0.22);
+  --c-sel: rgba(28, 28, 30, 0.075);   /* 列表选中 */
+  --c-tint-bg: linear-gradient(180deg, #3a3b40 0%, #1c1c1e 100%);
+  --c-tile: linear-gradient(180deg, #3a3d44, #1f2126);   /* 条目图标块 */
+  --c-tile-ink: #f2f2f4;
+
+  --c-ok: #1f9d55;
+  --c-ok-soft: rgba(31, 157, 85, 0.1);
+  --c-warn: #d97a00;
+  --c-warn-soft: rgba(240, 138, 0, 0.12);
+  --c-bad: #e0352b;
+  --c-bad-soft: rgba(224, 53, 43, 0.09);
+
+  --c-scrim: rgba(20, 20, 24, 0.22);
+  --shadow-dialog: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 24px 64px rgba(0, 0, 0, 0.18), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --shadow-pop: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 10px 30px rgba(0, 0, 0, 0.12);
+
+  /* 原型用玻璃（工程用真组件） */
+  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.62));
+  --glass-edge: rgba(255, 255, 255, 0.95);
+  --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 14px rgba(0, 0, 0, 0.06),
+    inset 0 1px 0 #fff, inset 0 -1px 1px rgba(0, 0, 0, 0.04);
+  --glass-track: rgba(0, 0, 0, 0.055);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --c-window: #1c1c1e;
+  --c-sidebar: #232326;
+  --c-list: #1f1f22;
+  --c-group: #262629;
+  --c-field: #2c2c30;
+  --c-hover: rgba(255, 255, 255, 0.05);
+  --c-press: rgba(255, 255, 255, 0.08);
+  --c-line: rgba(255, 255, 255, 0.075);
+  --c-line-strong: rgba(255, 255, 255, 0.13);
+
+  --c-ink: #f5f5f7;
+  --c-ink-2: #a1a1a6;
+  --c-ink-3: #6c6c70;
+
+  --c-accent: #f2f2f4;
+  --c-on-accent: #111113;
+  --c-accent-ink: #f2f2f4;
+  --c-accent-soft: rgba(255, 255, 255, 0.08);
+  --c-accent-line: rgba(255, 255, 255, 0.26);
+  --c-sel: rgba(255, 255, 255, 0.085);
+  --c-tint-bg: linear-gradient(180deg, #ffffff 0%, #d9d9de 100%);
+  --c-tile: linear-gradient(180deg, #3a3c42, #2a2c31);
+  --c-tile-ink: #e8e8ed;
+
+  --c-ok: #32d74b;
+  --c-ok-soft: rgba(50, 215, 75, 0.13);
+  --c-warn: #ff9f0a;
+  --c-warn-soft: rgba(255, 159, 10, 0.14);
+  --c-bad: #ff453a;
+  --c-bad-soft: rgba(255, 69, 58, 0.14);
+
+  --c-scrim: rgba(0, 0, 0, 0.45);
+  --shadow-dialog: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 10px 30px rgba(0, 0, 0, 0.5);
+
+  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.06));
+  --glass-edge: rgba(255, 255, 255, 0.16);
+  --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --glass-track: rgba(255, 255, 255, 0.07);
+}
+
+@theme inline {
+  --color-window: var(--c-window);
+  --color-sidebar: var(--c-sidebar);
+  --color-list: var(--c-list);
+  --color-group: var(--c-group);
+  --color-field: var(--c-field);
+  --color-hover: var(--c-hover);
+  --color-press: var(--c-press);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-ink: var(--c-ink);
+  --color-ink-2: var(--c-ink-2);
+  --color-ink-3: var(--c-ink-3);
+  --color-accent: var(--c-accent);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-on-accent: var(--c-on-accent);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-line: var(--c-accent-line);
+  --color-sel: var(--c-sel);
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-bad: var(--c-bad);
+  --color-bad-soft: var(--c-bad-soft);
+  --color-scrim: var(--c-scrim);
+  --shadow-dialog: var(--shadow-dialog);
+  --shadow-pop: var(--shadow-pop);
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* 字号：比 v1 整体大一档，解决「挤成一坨」 */
+  --text-xs: 11.5px;
+  --text-xs--line-height: 16px;
+  --text-sm: 12.5px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 21px;
+  --text-md: 15px;
+  --text-md--line-height: 22px;
+  --text-lg: 17px;
+  --text-lg--line-height: 24px;
+  --text-xl: 22px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 28px;
+  --text-2xl--line-height: 34px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 24px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    color: var(--c-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+/* -------- 原型专用：模拟 Liquid Glass 控件外观（工程请用真实组件） -------- */
+@utility glass {
+  background: var(--glass-bg);
+  border: 0.5px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+  color: var(--c-ink);
+}
+@utility glass-tint {
+  background: var(--c-tint-bg);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 4px 14px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  color: var(--c-on-accent);
+}
+@utility glass-track {
+  background: var(--glass-track);
+}
+
+/* -------- 产品通用 -------- */
+@utility field {
+  background: var(--c-field);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color 120ms, box-shadow 120ms, border-color 120ms;
+  &:hover {
+    border-color: var(--c-line);
+  }
+  &:focus-within {
+    background: var(--c-window);
+    border-color: var(--c-accent-line);
+    box-shadow: 0 0 0 3.5px var(--c-accent-soft);
+  }
+}
+@utility focus-glow {
+  outline: none;
+  &:focus-visible {
+    box-shadow: 0 0 0 3.5px var(--c-accent-soft), 0 0 0 1px var(--c-accent-line);
+  }
+}
+/* AI 引用名胶囊 {{openai_key}} */
+@utility ref-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent-ink);
+  border: 1px solid var(--c-accent-line);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+@utility redacted {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px dashed var(--c-line-strong);
+  color: var(--c-ink-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+@utility scroll-y {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-line-strong) transparent;
+}

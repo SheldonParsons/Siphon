@@ -1,0 +1,861 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Siphon 核心技术原理解析 — 架构、加密、双向脱敏与极致体积优化</title>
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --surface: #12161c;
+      --surface-2: #181e27;
+      --border: #242c38;
+      --text: #e6ebf2;
+      --text-muted: #93a1b5;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.12);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.12);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.12);
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    }
+    [data-theme="light"] {
+      --bg: #f6f8fa;
+      --surface: #ffffff;
+      --surface-2: #f0f3f7;
+      --border: #d8dee8;
+      --text: #111827;
+      --text-muted: #556275;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.1);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.1);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.1);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.1);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14.5px;
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
+    .layout {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 230px 1fr;
+      gap: 32px;
+      padding: 28px 24px 80px;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { position: static !important; }
+    }
+    aside {
+      position: sticky;
+      top: 24px;
+      align-self: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    aside .brand {
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    aside nav a {
+      display: block;
+      padding: 6px 8px;
+      border-radius: 6px;
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      transition: background 0.15s, color 0.15s;
+    }
+    aside nav a:hover {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .toolbar {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    button {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 7px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    main { min-width: 0; }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px 28px;
+      margin-bottom: 24px;
+    }
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      letter-spacing: -0.03em;
+    }
+    .hero p {
+      margin: 0 0 18px;
+      color: var(--text-muted);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+    }
+    .metric {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .metric .val {
+      font-family: var(--mono);
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .metric .lbl {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px 28px;
+      margin-bottom: 22px;
+    }
+    section h2 {
+      margin: 0 0 6px;
+      font-size: 19px;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .num {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .lead {
+      color: var(--text-muted);
+      margin: 0 0 16px;
+      font-size: 13.8px;
+    }
+    h3 {
+      margin: 18px 0 8px;
+      font-size: 15px;
+    }
+    code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    pre {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      margin: 10px 0 14px;
+    }
+    pre code { border: none; background: transparent; padding: 0; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+    .card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .card h4 { margin: 0 0 6px; font-size: 13.8px; }
+    .card p, .card li { margin: 0; color: var(--text-muted); font-size: 13px; }
+    .card ul { margin: 6px 0 0; padding-left: 18px; }
+    .card li { margin-bottom: 4px; }
+    .badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 2px 7px;
+      border-radius: 99px;
+      font-weight: 600;
+    }
+    .b-blue { background: var(--accent-soft); color: var(--accent); }
+    .b-green { background: var(--green-soft); color: var(--green); }
+    .b-amber { background: var(--amber-soft); color: var(--amber); }
+    .b-red { background: var(--red-soft); color: var(--red); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .diagram-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin: 14px 0;
+      overflow-x: auto;
+    }
+    svg text { font-family: var(--sans); }
+    svg .mono { font-family: var(--mono); }
+    .callout {
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      padding: 11px 14px;
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+      font-size: 13.2px;
+    }
+    .callout strong { color: var(--accent); }
+    /* Interactive Redactor Playground */
+    .demo-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-top: 14px;
+    }
+    .demo-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 130px;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    @media (max-width: 720px) { .demo-row { grid-template-columns: 1fr; } }
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    input, textarea {
+      width: 100%;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 10px;
+    }
+    textarea { min-height: 76px; resize: vertical; }
+    .output-box {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      white-space: pre-wrap;
+      word-break: break-all;
+      margin-top: 8px;
+    }
+    .redacted-chip {
+      background: var(--red-soft);
+      color: var(--red);
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+    .bar-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .bar-item { display: grid; grid-template-columns: 190px 1fr 76px; gap: 12px; align-items: center; font-size: 13px; }
+    .bar-track { height: 10px; background: var(--surface-2); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+    .bar-fill.green { background: var(--green); }
+    .md-note {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .md-note strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <span>Siphon 技术原理</span>
+        <span class="badge b-blue">v0.1</span>
+      </div>
+      <nav>
+        <a href="#arch">01 双进程架构与本地 IPC</a>
+        <a href="#crypto">02 信封加密与零明文落盘</a>
+        <a href="#redact">03 流式多变体脱敏引擎</a>
+        <a href="#domain">04 域名白名单防注入</a>
+        <a href="#totp">05 RFC 6238 TOTP 与生命周期</a>
+        <a href="#mcp">06 MCP 协议与 CLI 零暴露执行</a>
+        <a href="#perf">07 极致体积与内存控制</a>
+        <a href="#clipboard">08 剪贴板防窃取与安全闭环</a>
+      </nav>
+      <div class="toolbar">
+        <button id="themeBtn">切换浅色 / 深色模式</button>
+        <button class="primary" id="copyMdBtn">复制 Markdown 写作大纲</button>
+      </div>
+    </aside>
+
+    <main>
+      <div class="hero">
+        <h1>Siphon 技术栈与核心原理全景</h1>
+        <p>
+          本地加密敏感信息管家 + 面向 AI Agent（Claude Code / Cursor / Antigravity / Codex）的<strong>零明文暴露安全管道（Zero-Exposure Credential Pipe）</strong>。本文档拆解项目背后的每一项工程决策，并附带交互式脱敏原理演示，可直接作为后续撰写 Markdown 技术文档与架构博客的蓝本。
+        </p>
+        <div class="metrics">
+          <div class="metric">
+            <div class="val">558 KB</div>
+            <div class="lbl"><code>siphon</code> CLI Release 体积</div>
+          </div>
+          <div class="metric">
+            <div class="val">3.5 MB</div>
+            <div class="lbl"><code>siphon-desktop</code> 二进制体积</div>
+          </div>
+          <div class="metric">
+            <div class="val">72 KB</div>
+            <div class="lbl">前端构建产物 (gzip)</div>
+          </div>
+          <div class="metric">
+            <div class="val">10~25 MB</div>
+            <div class="lbl">纯 Rust 后台常驻内存目标</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 01 -->
+      <section id="arch">
+        <h2><span class="num">01</span>双进程架构与本地 IPC 安全通信</h2>
+        <p class="lead">为什么 Siphon 不让 CLI 直接读 SQLite，而是拆成「桌面守护进程（Daemon）+ 极轻 CLI」并通过本地 IPC 协同？</p>
+
+        <div class="diagram-box">
+          <svg viewBox="0 0 820 260" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+            <!-- AI Agent -->
+            <rect x="16" y="34" width="160" height="72" rx="10" fill="rgba(56,189,248,0.08)" stroke="#38bdf8"/>
+            <text x="96" y="62" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">AI Agent / 终端</text>
+            <text x="96" y="84" text-anchor="middle" fill="#93a1b5" font-size="11" class="mono">仅见 {{handle}} 元数据</text>
+
+            <!-- CLI -->
+            <rect x="228" y="20" width="215" height="100" rx="10" fill="rgba(52,211,153,0.08)" stroke="#34d399"/>
+            <text x="335" y="46" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">siphon CLI / MCP (558 KB)</text>
+            <text x="335" y="68" text-anchor="middle" fill="#93a1b5" font-size="11">1. 解析占位符 &amp; 提取目标域名</text>
+            <text x="335" y="86" text-anchor="middle" fill="#93a1b5" font-size="11">2. 直接 spawn 子进程 (无 shell)</text>
+            <text x="335" y="104" text-anchor="middle" fill="#93a1b5" font-size="11">3. Aho-Corasick 流式反向脱敏</text>
+
+            <!-- Desktop Daemon -->
+            <rect x="515" y="20" width="285" height="100" rx="10" fill="rgba(251,191,36,0.08)" stroke="#fbbf24"/>
+            <text x="657" y="46" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Siphon Desktop Daemon (3.5 MB)</text>
+            <text x="657" y="68" text-anchor="middle" fill="#93a1b5" font-size="11">• 持有解锁态 DEK 与内存元数据索引</text>
+            <text x="657" y="86" text-anchor="middle" fill="#93a1b5" font-size="11">• 策略裁决 / 10分钟免确认 / 弹窗审批</text>
+            <text x="657" y="104" text-anchor="middle" fill="#93a1b5" font-size="11">• 关闭即销毁 WebView，纯 Rust 常驻托盘</text>
+
+            <!-- Child process -->
+            <rect x="228" y="166" width="215" height="72" rx="10" fill="rgba(248,113,113,0.08)" stroke="#f87171"/>
+            <text x="335" y="192" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">目标子进程 (curl / python / psql)</text>
+            <text x="335" y="212" text-anchor="middle" fill="#93a1b5" font-size="11">仅在进程私有内存中收到真实密钥</text>
+            <text x="335" y="228" text-anchor="middle" fill="#f87171" font-size="10.5" class="mono">stdout/stderr → [REDACTED:handle]</text>
+
+            <!-- SQLite -->
+            <rect x="515" y="166" width="285" height="72" rx="10" fill="rgba(148,163,184,0.08)" stroke="#64748b"/>
+            <text x="657" y="192" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">SQLite (bundled) + OS Keychain</text>
+            <text x="657" y="212" text-anchor="middle" fill="#93a1b5" font-size="11" class="mono">AES-256-GCM(meta) + AES-256-GCM(secret)</text>
+            <text x="657" y="228" text-anchor="middle" fill="#93a1b5" font-size="11">全库落盘零明文 + 审计日志</text>
+
+            <!-- Arrows -->
+            <line x1="176" y1="70" x2="224" y2="70" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arr)"/>
+            <line x1="443" y1="60" x2="511" y2="60" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arr)"/>
+            <line x1="511" y1="82" x2="447" y2="82" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+            <text x="478" y="48" text-anchor="middle" fill="#38bdf8" font-size="10" class="mono">IPC</text>
+            <line x1="335" y1="120" x2="335" y2="162" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arr)"/>
+            <line x1="657" y1="120" x2="657" y2="162" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arr)"/>
+          </svg>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h4>本地 IPC 传输与身份鉴权</h4>
+            <ul>
+              <li><strong>macOS / Unix</strong>：Unix Domain Socket（<code>~/Library/Application Support/Siphon/siphon.sock</code>），文件权限强制 <code>0600</code>，每次建连调用内核级 <code>getpeereid()</code> 核验对端 <code>euid == geteuid()</code>，防止同机其他用户探测。</li>
+              <li><strong>Windows</strong>：Named Pipe（<code>\\.\pipe\siphon-&lt;user&gt;</code>），启用 <code>PIPE_REJECT_REMOTE_CLIENTS</code> 阻断远程 SMB 管道连接。</li>
+              <li><strong>帧协议</strong>：极简 <code>4 字节大端长度 + UTF-8 JSON</code>（上限 1 MiB），明文响应缓冲区使用 <code>Zeroizing&lt;Vec&lt;u8&gt;&gt;</code> 用完即擦。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h4>双进程解耦带来的 4 个核心收益</h4>
+            <ul>
+              <li><strong>唯一解锁态与闲置锁</strong>：桌面端解锁一次，所有终端 / IDE / MCP 共用，锁库后全线瞬间拒访。</li>
+              <li><strong>原生弹窗审批能力</strong>：CLI/MCP 命中高敏条目时，守护进程直接拉起轻量置顶审批窗并挂起该次 IPC 请求。</li>
+              <li><strong>保留精确执行环境</strong>：子进程由 <code>siphon</code> CLI 在当前终端 / IDE 的 CWD、PATH、virtualenv 下直接拉起。</li>
+              <li><strong>极致瘦身</strong>：LTO 自动裁剪掉 CLI 里用不到的 SQLite 和 Argon2，让 CLI 仅 <strong>558 KB</strong>。</li>
+            </ul>
+          </div>
+        </div>
+        <div class="md-note"><strong>Markdown 写作切入点：</strong>对比传统「每次 CLI 独立解密数据库」vs「守护进程 + 瘦客户端」在解锁体验、审批弹窗、10 分钟免确认缓存与二进制体积上的工程权衡。</div>
+      </section>
+
+      <!-- 02 -->
+      <section id="crypto">
+        <h2><span class="num">02</span>应用层信封加密与零明文落盘</h2>
+        <p class="lead">为什么选择 <code>rusqlite (bundled) + 应用层 AES-256-GCM 信封加密</code>，而不是直接上外部 SQLCipher？</p>
+
+        <table>
+          <thead>
+            <tr>
+              <th>维度</th>
+              <th>Siphon 方案（rusqlite + AES-256-GCM 信封加密）</th>
+              <th>传统 SQLCipher 方案</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>构建与跨平台</strong></td>
+              <td>零外部 C/OpenSSL/CMake 依赖，macOS &amp; Windows 一键编译</td>
+              <td>需维护 OpenSSL + SQLCipher 跨平台编译链，易出链接坑</td>
+            </tr>
+            <tr>
+              <td><strong>安全粒度</strong></td>
+              <td><strong>双层密文分离</strong>：<code>meta_ciphertext</code> 与 <code>secret_ciphertext</code> 独立加密并绑定行级 AAD</td>
+              <td>整库页级加密，无法在内存层面区分元信息与高敏明文</td>
+            </tr>
+            <tr>
+              <td><strong>内存驻留</strong></td>
+              <td>解锁后仅解密元数据进内存做毫秒级模糊搜索；明文严格按需单条解密并 <code>zeroize</code></td>
+              <td>全页缓存于 SQLite Page Cache，明文残留面更大</td>
+            </tr>
+            <tr>
+              <td><strong>产物体积</strong></td>
+              <td>纯 Rust 加密原语极小，无 OpenSSL 体积膨胀</td>
+              <td>通常增加 2~4 MB 动态/静态库开销</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>密钥层级与防篡改 AAD 设计</h3>
+        <pre><code>主密码 (Master Password)
+  └─ Argon2id (m=32 MiB, t=3, p=1, random 16B salt) ──▶ KEK (256-bit)
+        └─ AES-256-GCM (AAD="siphon:dek:v1") ──▶ 封装随机生成的 DEK (256-bit) 存入 vault_meta
+                                                  └─ (可选) DEK 同步托管至 macOS Keychain / Windows Credential Manager
+
+每条凭据落盘结构 (vault_items):
+  • 明文结构列仅含：id, category, lifecycle, expires_at, ai_visible, ai_policy, created_at, updated_at
+  • meta_ciphertext   = AES-256-GCM(DEK, 12B random nonce, AAD="siphon:item:{id}:meta:v1",   meta_json)
+  • secret_ciphertext = AES-256-GCM(DEK, 12B random nonce, AAD="siphon:item:{id}:secret:v1", secret_json)</code></pre>
+
+        <div class="callout">
+          <strong>为什么必须绑定 AAD（Associated Authenticated Data）？</strong>
+          如果攻击者篡改本地 SQLite，把条目 A 的 <code>secret_ciphertext</code> 粘贴到条目 B 的行里，或者把 <code>meta_ciphertext</code> 替换成 <code>secret_ciphertext</code>，由于解密时绑定的 AAD 包含 <code>item_id</code> 与 <code>meta/secret</code> 类型标签，GCM 认证标签会立刻校验失败，杜绝跨行密文替换攻击。
+        </div>
+      </section>
+
+      <!-- 03 -->
+      <section id="redact">
+        <h2><span class="num">03</span>流式多变体反向脱敏引擎（交互演示）</h2>
+        <p class="lead">AI 调用命令时最大的隐蔽风险不是输入，而是<strong>命令报错或调试日志（如 <code>curl -v</code> / Python Traceback）把注入进去的密钥重新打印到 <code>stdout/stderr</code></strong>，倒灌进 AI 上下文。</p>
+
+        <div class="grid-2">
+          <div class="card">
+            <h4>1. 自动派生变形指纹集合</h4>
+            <p>对本轮注入的每个明文 <code>S</code>，在启动子进程前自动扩展以下变体进入同一张匹配表：</p>
+            <ul>
+              <li>原始明文 <code>S</code></li>
+              <li><code>Base64(S)</code>（标准填充 / 无填充 / URL-Safe）</li>
+              <li><code>URL-Encode(S)</code>（大写 <code>%2F</code> 与小写 <code>%2f</code>）</li>
+              <li><code>JSON-Escape(S)</code>（处理含引号/反斜杠的密钥）</li>
+              <li><strong>HTTP Basic Auth 复合体</strong>：若同时关联 <code>username</code>，自动加入 <code>Base64("user:pass")</code> 防止 <code>curl -v</code> 泄漏 Authorization 头。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h4>2. 跨分块边界滑窗算法（不漏网、不卡流）</h4>
+            <p>子进程输出是按 OS 管道分块（chunk）到达的，密钥可能恰好被劈在两个 <code>read()</code> 之间。Siphon 采用 <strong>Aho-Corasick（<code>LeftmostLongest</code>）+ 尾部滑窗</strong>：</p>
+            <ul>
+              <li>设最长变体长度为 <code>L</code>，每次仅将 <code>buf[..len - (L - 1)]</code> 视为安全发射区（<code>safe_end</code>）。</li>
+              <li>任何起始位置 <code>m.start &lt; safe_end</code> 的匹配都保证不可能被后续字节拉长，立刻替换输出；尾部最多保留 <code>L - 1</code> 字节与下一 chunk 拼接。</li>
+              <li>收到 <code>EOF</code> 时一次性扫完尾部残留，既保证<strong>实时流式输出</strong>，又在数学上做到 <strong>100% 不受分块边界影响</strong>。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="demo-box">
+          <h4 style="margin:0 0 10px;">实时体验：Siphon 流式多变体脱敏模拟器（纯浏览器复刻 Rust 逻辑）</h4>
+          <div class="demo-row">
+            <div>
+              <label>模拟注入的密钥明文 (<code>{{openai_key}}</code>)</label>
+              <input id="demoSecret" value="sk-live-9f8e/a+b=c99" />
+            </div>
+            <div>
+              <label>关联用户名（用于测试 HTTP Basic Auth）</label>
+              <input id="demoUser" value="admin" />
+            </div>
+            <div>
+              <label>模拟分块大小 (字节)</label>
+              <input id="demoChunk" type="number" min="1" max="64" value="5" />
+            </div>
+          </div>
+          <div>
+            <label>子进程原始报错输出（可随意修改，点击下方按钮注入各种变形泄漏）</label>
+            <textarea id="demoInput"></textarea>
+          </div>
+          <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+            <button class="primary" id="btnGenLeak">生成包含原文 / Base64 / URL / BasicAuth 的混合泄漏日志</button>
+            <button id="btnRunRedact">按分块大小执行流式脱敏</button>
+          </div>
+          <div style="margin-top:12px;">
+            <label>AI Agent 最终看到的输出（脱敏命中次数：<strong id="demoCount">0</strong>，分块数：<strong id="demoChunks">0</strong>）</label>
+            <div class="output-box" id="demoOutput"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04 -->
+      <section id="domain">
+        <h2><span class="num">04</span>域名白名单与防 Prompt Injection</h2>
+        <p class="lead">即使 AI 没看到明文，若遭遇网页内容 Prompt Injection 或 AI 拼错地址，仍可能把 <code>{{openai_key}}</code> 注入发往第三方服务器。Siphon 在放行凭据前进行严格作用域拦截：</p>
+
+        <table>
+          <thead>
+            <tr>
+              <th>攻击 / 误用手法</th>
+              <th>样例</th>
+              <th>Siphon 解析结果与防护动作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>URL Userinfo 欺骗</strong></td>
+              <td><code>https://api.openai.com@evil.com/v1</code></td>
+              <td>解析 Authority 时严格取最后一个 <code>@</code> 右侧主机名 → 提取 <code>evil.com</code> → <span class="badge b-red">DOMAIN_BLOCKED</span></td>
+            </tr>
+            <tr>
+              <td><strong>后缀伪造绕过</strong></td>
+              <td><code>evil-openai.com</code> 或 <code>api.openai.com.evil.com</code></td>
+              <td>通配符 <code>*.openai.com</code> 校验严格子域点边界 → 拒绝匹配 → <span class="badge b-red">DOMAIN_BLOCKED</span></td>
+            </tr>
+            <tr>
+              <td><strong>无显式 URL 的脚本</strong></td>
+              <td><code>python script.py</code>（命令行无网址）</td>
+              <td>条目绑定了白名单但未检测到显式目标主机 → 自动降级为<strong>弹窗人工确认</strong>（防静默外泄，又不误伤正常脚本）</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 05 -->
+      <section id="totp">
+        <h2><span class="num">05</span>纯 Rust RFC 6238 TOTP 与生命周期管理</h2>
+        <p class="lead">Siphon 零第三方重型依赖，用 ~150 行可审计纯 Rust 完整实现 RFC 6238 动态验证码，支持 <code>SHA1 / SHA256 / SHA512</code>、6~8 位码与自定义周期。</p>
+        <div class="grid-2">
+          <div class="card">
+            <h4>种子永不暴露的 2FA 注入</h4>
+            <p>无论是独立 TOTP 条目（<code>{{corp_totp}}</code>），还是挂载在账号密码下的内嵌 TOTP（<code>{{corp_sso.totp}}</code>），管道均在租用瞬间于守护进程内用当前时间戳计算 6 位动态码并一次性注入，<strong>Base32 种子永不离开加密库</strong>。</p>
+          </div>
+          <div class="card">
+            <h4>短期凭据（TTL）工程闭环</h4>
+            <p>针对高频过期的临时 HTTPS Token / Cookie / Session：记录 <code>ttl_seconds</code> + <code>expires_at</code>，界面倒计时并在过期时标红；提供 <code>renew_token</code> 一键粘贴覆写续期，过期凭据在 AI 管道侧也会自动拒访并提示更新。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 06 -->
+      <section id="mcp">
+        <h2><span class="num">06</span>MCP Server（stdio）与无 Shell 注入执行</h2>
+        <p class="lead">一份 <code>siphon</code> 二进制同时覆盖命令行用户与 AI Agent，实现极简、零外部依赖的标准 JSON-RPC 2.0 MCP Server。</p>
+        <ul>
+          <li><strong>零 Shell 展开防注入</strong>：<code>siphon run</code> 和 MCP 工具 <code>run_with_credentials</code> 均直接调用操作系统原语 <code>Command::new(program).args(args).envs(env)</code>，不经过 <code>/bin/sh -c</code> 拼接，从根源阻断 <code>$(...)</code> / <code>; rm -rf</code> 类参数注入。</li>
+          <li><strong>零异步运行时开销</strong>：MCP stdio 天生是逐行 JSON-RPC 请求/响应，用标准库 <code>BufRead</code> + 2 条轻量 OS 线程实时泵送 <code>stdout</code>/<code>stderr</code>，彻底省掉 CLI 中 ~1.5 MB 的 <code>tokio</code> 运行时。</li>
+          <li><strong>桌面端一键自举 Prompt</strong>：内置复制面向 AI Agent 的完整 Onboarding Prompt（含真实本机 MCP 连接配置、CLI 兜底用法、以及可选附带的当前可用句柄列表），粘进任意对话即可开工。</li>
+        </ul>
+      </section>
+
+      <!-- 07 -->
+      <section id="perf">
+        <h2><span class="num">07</span>极致体积与内存控制策略（实测拆解）</h2>
+        <p class="lead">用工程纪律对抗现代桌面应用的膨胀惯性——Electron 同类工具常驻动辄 200~400 MB、安装包 100+ MB，Siphon 将其压低 1~2 个数量级。</p>
+
+        <div class="bar-wrap">
+          <div class="bar-item">
+            <span><code>siphon</code> CLI (Release)</span>
+            <div class="bar-track"><div class="bar-fill green" style="width: 4%"></div></div>
+            <strong class="mono">558 KB</strong>
+          </div>
+          <div class="bar-item">
+            <span><code>siphon-desktop</code> (Release)</span>
+            <div class="bar-track"><div class="bar-fill green" style="width: 23%"></div></div>
+            <strong class="mono">3.5 MB</strong>
+          </div>
+          <div class="bar-item">
+            <span>前端静态包 (gzip)</span>
+            <div class="bar-track"><div class="bar-fill green" style="width: 2%"></div></div>
+            <strong class="mono">72 KB</strong>
+          </div>
+          <div class="bar-item">
+            <span>预期安装包上限目标</span>
+            <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
+            <strong class="mono">15 MB</strong>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="card">
+            <h4>后台常驻内存优化（10~25 MB 级）</h4>
+            <ul>
+              <li><strong>关闭即销毁 WebView</strong>：拦截 <code>CloseRequested</code> 调用 <code>window.destroy()</code> 彻底回收 WKWebView / WebView2 渲染进程；在 <code>ExitRequested</code> 中 <code>prevent_exit()</code> 保活纯 Rust 守护进程。</li>
+              <li><strong>毫秒级按需重建</strong>：系统原生字体栈（零字体文件打包）+ 本地嵌入静态资源 + Rust 内存直出索引，按下 <code>Cmd+Shift+K</code> 瞬间拉起窗口。</li>
+              <li><strong>完全隐身形态</strong>：macOS <code>ActivationPolicy::Accessory</code> 绝不进 Dock；Windows <code>skip_taskbar(true)</code> 绝不进任务栏。</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h4>二进制体积瘦身清单</h4>
+            <ul>
+              <li>Release Profile：<code>opt-level = "z"</code> + <code>lto = "fat"</code> + <code>codegen-units = 1</code> + <code>panic = "abort"</code> + <code>strip = "symbols"</code>。</li>
+              <li><strong>依赖洁癖</strong>：<code>siphon-core</code> &amp; <code>siphon-cli</code> 零 <code>tokio</code>、零 <code>clap</code>、零 <code>regex</code>、零 <code>chrono</code>、零 <code>uuid</code>、零 <code>openssl</code>。</li>
+              <li><strong>LTO 跨 Crate 死代码消除</strong>：CLI 虽依赖 <code>siphon-core</code>，但未引用 SQLite 与 Argon2，链接阶段自动剔除，体积骤降至 558 KB。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 08 -->
+      <section id="clipboard">
+        <h2><span class="num">08</span>剪贴板防窃取与安全细节</h2>
+        <ul>
+          <li><strong>30 秒哈希校验自动清空</strong>：复制敏感字段时记录其 <code>SHA-256</code> 摘要与递增代次编号（<code>AtomicU64</code>）；30 秒后仅当系统剪贴板当前内容的 SHA-256 仍等于该摘要时才清空，绝不误删用户期间新复制的其他内容。</li>
+          <li><strong>防第三方剪贴板历史抓取</strong>：macOS 写入敏感字段时同步附加 <code>org.nspasteboard.ConcealedType</code> 与 <code>TransientType</code> 标记（零新增依赖），避免 Raycast / Paste / Alfred 剪贴板历史留存明文密码。</li>
+          <li><strong>可配置的闲置自动锁</strong>：默认 15 分钟自动调用 <code>lock()</code> 销毁内存中的 DEK 与元数据索引，也支持在设置中调整为 <code>0</code>（完全不自动锁定）。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    // Theme toggle
+    const root = document.documentElement;
+    document.getElementById('themeBtn').onclick = () => {
+      root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    };
+
+    // Interactive streaming redactor simulator (mirrors crates/siphon-core/src/redact.rs)
+    function b64(str) {
+      return btoa(unescape(encodeURIComponent(str)));
+    }
+    function buildVariants(secret, user) {
+      const set = new Set();
+      if (secret.length >= 4) {
+        set.add(secret);
+        const std = b64(secret);
+        set.add(std);
+        set.add(std.replace(/=+$/, ''));
+        set.add(std.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+        const encU = encodeURIComponent(secret);
+        set.add(encU);
+        set.add(encU.replace(/%[0-9A-F]{2}/g, m => m.toLowerCase()));
+        if (user) {
+          const basic = b64(user + ':' + secret);
+          set.add(basic);
+          set.add(basic.replace(/=+$/, ''));
+        }
+      }
+      // Longest first for LeftmostLongest simulation
+      return Array.from(set).filter(x => x.length >= 4).sort((a, b) => b.length - a.length);
+    }
+
+    function runStreamingSim() {
+      const secret = document.getElementById('demoSecret').value;
+      const user = document.getElementById('demoUser').value;
+      const chunkSize = Math.max(1, parseInt(document.getElementById('demoChunk').value || '5', 10));
+      const input = document.getElementById('demoInput').value;
+      const patterns = buildVariants(secret, user);
+      const maxLen = patterns.reduce((m, p) => Math.max(m, p.length), 0);
+      const overlap = Math.max(0, maxLen - 1);
+      const token = '\u0000REDACTED\u0000';
+
+      let buf = '';
+      let out = '';
+      let count = 0;
+      let chunks = 0;
+
+      const findNext = (s, from) => {
+        let bestIdx = -1, bestLen = 0;
+        for (const p of patterns) {
+          const idx = s.indexOf(p, from);
+          if (idx !== -1 && (bestIdx === -1 || idx < bestIdx || (idx === bestIdx && p.length > bestLen))) {
+            bestIdx = idx;
+            bestLen = p.length;
+          }
+        }
+        return bestIdx === -1 ? null : { start: bestIdx, end: bestIdx + bestLen };
+      };
+
+      for (let i = 0; i < input.length; i += chunkSize) {
+        chunks++;
+        buf += input.slice(i, i + chunkSize);
+        const safeEnd = Math.max(0, buf.length - overlap);
+        if (safeEnd === 0) continue;
+        let cursor = 0;
+        while (true) {
+          const m = findNext(buf, cursor);
+          if (!m || m.start >= safeEnd) break;
+          out += buf.slice(cursor, m.start) + token;
+          count++;
+          cursor = m.end;
+        }
+        if (cursor < safeEnd) {
+          out += buf.slice(cursor, safeEnd);
+          cursor = safeEnd;
+        }
+        buf = buf.slice(cursor);
+      }
+      // Flush tail on EOF
+      let cursor = 0;
+      while (true) {
+        const m = findNext(buf, cursor);
+        if (!m) break;
+        out += buf.slice(cursor, m.start) + token;
+        count++;
+        cursor = m.end;
+      }
+      out += buf.slice(cursor);
+
+      const escaped = out
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replaceAll(token, '<span class="redacted-chip">[REDACTED:openai_key]</span>');
+
+      document.getElementById('demoOutput').innerHTML = escaped;
+      document.getElementById('demoCount').textContent = String(count);
+      document.getElementById('demoChunks').textContent = String(chunks);
+    }
+
+    function genLeakSample() {
+      const secret = document.getElementById('demoSecret').value;
+      const user = document.getElementById('demoUser').value;
+      const sample =
+        `[curl -v] > Authorization: Bearer ${secret}\n` +
+        `[curl -v] > Authorization: Basic ${b64(user + ':' + secret)}\n` +
+        `[debug] base64_payload=${b64(secret)}\n` +
+        `[error] request failed: https://api.openai.com/v1?key=${encodeURIComponent(secret)}`;
+      document.getElementById('demoInput').value = sample;
+      runStreamingSim();
+    }
+
+    document.getElementById('btnGenLeak').onclick = genLeakSample;
+    document.getElementById('btnRunRedact').onclick = runStreamingSim;
+    genLeakSample();
+
+    // One-click Markdown outline copy for authoring docs
+    const mdOutline = `# Siphon 核心技术架构解析
+
+## 1. 双进程协作架构（Desktop Daemon + 瘦 CLI）
+- 桌面端常驻系统托盘（macOS Accessory / Windows skip_taskbar），关闭主窗口直接销毁 WebView，纯 Rust 后台常驻（目标 10~25 MB）。
+- CLI（\`siphon\`，Release 仅 558 KB）与 MCP Server 通过本地 IPC（macOS Unix Socket 0600 + \`getpeereid\` / Windows Named Pipe）与守护进程通信。
+
+## 2. 应用层全密文信封加密（零 SQLCipher/OpenSSL 依赖）
+- 主密码经 Argon2id（32 MiB, t=3, p=1）派生 KEK，封装随机 256-bit DEK；DEK 可选托管至 macOS Keychain / Windows Credential Manager。
+- SQLite（\`rusqlite bundled\`）中元数据（\`meta_ciphertext\`）与敏感明文（\`secret_ciphertext\`）分离加密（AES-256-GCM + 行级 AAD 防替换），明文严格按需单条解密并 \`zeroize\` 擦除。
+
+## 3. 零明文暴露双向管道与流式多变体脱敏
+- 输入端：零正则扫描 \`{{handle}}\` / \`{{handle.field}}\` / \`{{handle.totp}}\`，直接 \`Command::new\` 注入（不经 Shell 防注入）。
+- 输出端：Aho-Corasick（LeftmostLongest）+ \`max_pattern_len - 1\` 尾部滑窗实时流式脱敏，自动覆盖原文、Base64（标准/无填充/URL-Safe）、URL 编码（大小写）、JSON 转义及 HTTP Basic Auth \`base64(user:pass)\`。
+
+## 4. 域名白名单防 Prompt Injection
+- 解析 URL Authority 取最后一个 \`@\` 右侧主机名（防御 \`https://api.openai.com@evil.com\`），通配符 \`*.domain.com\` 严格校验子域边界。
+
+## 5. 纯 Rust RFC 6238 TOTP 与短期凭据 TTL
+- 内置 SHA1/256/512 TOTP 引擎与 \`otpauth://\` 解析；AI 管道可动态计算当前 6 位动态码注入，种子密钥永不暴露。
+
+## 6. 极致体积与内存工程纪律
+- Release 启用 \`opt-level="z"\`, \`lto="fat"\`, \`codegen-units=1\`, \`panic="abort"\`, \`strip="symbols"\`。
+- \`siphon-core\` / \`siphon-cli\` 零 \`tokio\` / \`clap\` / \`regex\` / \`chrono\` / \`uuid\` 依赖，LTO 自动裁剪 CLI 中未使用的 SQLite 与 Argon2：CLI **558 KB**，Desktop **3.5 MB**，前端 **72 KB gzip**。
+`;
+    document.getElementById('copyMdBtn').onclick = async (e) => {
+      try {
+        await navigator.clipboard.writeText(mdOutline);
+        e.target.textContent = '已复制 Markdown 大纲 ✓';
+        setTimeout(() => { e.target.textContent = '复制 Markdown 写作大纲'; }, 1800);
+      } catch {
+        prompt('请手动复制以下 Markdown 大纲：', mdOutline);
+      }
+    };
+  </script>
+</body>
+</html>

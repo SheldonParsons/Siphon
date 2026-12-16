@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>Siphon v2 · Calm Glass Prototype</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<style type="text/tailwindcss">
+/* ==========================================================================
+   Siphon v2 · "Calm Glass" Design Tokens · Tailwind CSS v4
+   --------------------------------------------------------------------------
+   原则（来自 Liquid Glass UI「Building a screen」+ 本项目反馈）：
+   1. 面板是素的：窗口 / 侧栏 / 列表 / 详情全部是纯色面 + 1px 发丝线，
+      不铺渐变壁纸、不做毛玻璃卡片。
+   2. 玻璃只用在「控件」上：工具栏按钮、按钮组、分段、开关、主操作、对话框。
+      工程中请直接使用 src/components/liquid-glass 里的真实组件，
+      本文件中的 .glass* 仅供 HTML 原型模拟，不要在 React 中替代真组件。
+   3. 一行一个高度：紧凑行 32 / 标准行 40；按钮间距 ≥ 8px。
+   4. 石墨黑（深色模式为钛白）是唯一强调色；绿/橙/红只表达状态。
+   ========================================================================== */
+
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --c-window: #ffffff;          /* 详情 / 对话框内容面 */
+  --c-sidebar: #f5f5f7;         /* 侧栏、工具栏 */
+  --c-list: #fbfbfc;            /* 中间列表 */
+  --c-group: #f4f4f6;           /* 分组字段卡片 */
+  --c-field: #f0f0f3;           /* 输入框底色 */
+  --c-hover: rgba(0, 0, 0, 0.04);
+  --c-press: rgba(0, 0, 0, 0.07);
+  --c-line: rgba(0, 0, 0, 0.075);
+  --c-line-strong: rgba(0, 0, 0, 0.13);
+
+  --c-ink: #1d1d1f;
+  --c-ink-2: #6e6e73;
+  --c-ink-3: #a1a1a6;
+
+  /* 强调 = 石墨黑（加密调性）：主按钮、选中、开关、焦点 */
+  --c-accent: #1c1c1e;
+  --c-on-accent: #ffffff;
+  --c-accent-ink: #1c1c1e;      /* 强调文字（链接、引用名） */
+  --c-accent-soft: rgba(28, 28, 30, 0.06);
+  --c-accent-line: rgba(28, 28, 30, 0.22);
+  --c-sel: rgba(28, 28, 30, 0.075);   /* 列表选中 */
+  --c-tint-bg: linear-gradient(180deg, #3a3b40 0%, #1c1c1e 100%);
+  --c-tile: linear-gradient(180deg, #3a3d44, #1f2126);   /* 条目图标块 */
+  --c-tile-ink: #f2f2f4;
+
+  --c-ok: #1f9d55;
+  --c-ok-soft: rgba(31, 157, 85, 0.1);
+  --c-warn: #d97a00;
+  --c-warn-soft: rgba(240, 138, 0, 0.12);
+  --c-bad: #e0352b;
+  --c-bad-soft: rgba(224, 53, 43, 0.09);
+
+  --c-scrim: rgba(20, 20, 24, 0.22);
+  --shadow-dialog: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 24px 64px rgba(0, 0, 0, 0.18), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --shadow-pop: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 10px 30px rgba(0, 0, 0, 0.12);
+
+  /* 原型用玻璃（工程用真组件） */
+  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.62));
+  --glass-edge: rgba(255, 255, 255, 0.95);
+  --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 14px rgba(0, 0, 0, 0.06),
+    inset 0 1px 0 #fff, inset 0 -1px 1px rgba(0, 0, 0, 0.04);
+  --glass-track: rgba(0, 0, 0, 0.055);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --c-window: #1c1c1e;
+  --c-sidebar: #232326;
+  --c-list: #1f1f22;
+  --c-group: #262629;
+  --c-field: #2c2c30;
+  --c-hover: rgba(255, 255, 255, 0.05);
+  --c-press: rgba(255, 255, 255, 0.08);
+  --c-line: rgba(255, 255, 255, 0.075);
+  --c-line-strong: rgba(255, 255, 255, 0.13);
+
+  --c-ink: #f5f5f7;
+  --c-ink-2: #a1a1a6;
+  --c-ink-3: #6c6c70;
+
+  --c-accent: #f2f2f4;
+  --c-on-accent: #111113;
+  --c-accent-ink: #f2f2f4;
+  --c-accent-soft: rgba(255, 255, 255, 0.08);
+  --c-accent-line: rgba(255, 255, 255, 0.26);
+  --c-sel: rgba(255, 255, 255, 0.085);
+  --c-tint-bg: linear-gradient(180deg, #ffffff 0%, #d9d9de 100%);
+  --c-tile: linear-gradient(180deg, #3a3c42, #2a2c31);
+  --c-tile-ink: #e8e8ed;
+
+  --c-ok: #32d74b;
+  --c-ok-soft: rgba(50, 215, 75, 0.13);
+  --c-warn: #ff9f0a;
+  --c-warn-soft: rgba(255, 159, 10, 0.14);
+  --c-bad: #ff453a;
+  --c-bad-soft: rgba(255, 69, 58, 0.14);
+
+  --c-scrim: rgba(0, 0, 0, 0.45);
+  --shadow-dialog: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 10px 30px rgba(0, 0, 0, 0.5);
+
+  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.06));
+  --glass-edge: rgba(255, 255, 255, 0.16);
+  --glass-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --glass-track: rgba(255, 255, 255, 0.07);
+}
+
+@theme inline {
+  --color-window: var(--c-window);
+  --color-sidebar: var(--c-sidebar);
+  --color-list: var(--c-list);
+  --color-group: var(--c-group);
+  --color-field: var(--c-field);
+  --color-hover: var(--c-hover);
+  --color-press: var(--c-press);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-ink: var(--c-ink);
+  --color-ink-2: var(--c-ink-2);
+  --color-ink-3: var(--c-ink-3);
+  --color-accent: var(--c-accent);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-on-accent: var(--c-on-accent);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-line: var(--c-accent-line);
+  --color-sel: var(--c-sel);
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-bad: var(--c-bad);
+  --color-bad-soft: var(--c-bad-soft);
+  --color-scrim: var(--c-scrim);
+  --shadow-dialog: var(--shadow-dialog);
+  --shadow-pop: var(--shadow-pop);
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* 字号：比 v1 整体大一档，解决「挤成一坨」 */
+  --text-xs: 11.5px;
+  --text-xs--line-height: 16px;
+  --text-sm: 12.5px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 21px;
+  --text-md: 15px;
+  --text-md--line-height: 22px;
+  --text-lg: 17px;
+  --text-lg--line-height: 24px;
+  --text-xl: 22px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 28px;
+  --text-2xl--line-height: 34px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 24px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    color: var(--c-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+/* -------- 原型专用：模拟 Liquid Glass 控件外观（工程请用真实组件） -------- */
+@utility glass {
+  background: var(--glass-bg);
+  border: 0.5px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+  color: var(--c-ink);
+}
+@utility glass-tint {
+  background: var(--c-tint-bg);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 4px 14px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  color: var(--c-on-accent);
+}
+@utility glass-track {
+  background: var(--glass-track);
+}
+
+/* -------- 产品通用 -------- */
+@utility field {
+  background: var(--c-field);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color 120ms, box-shadow 120ms, border-color 120ms;
+  &:hover {
+    border-color: var(--c-line);
+  }
+  &:focus-within {
+    background: var(--c-window);
+    border-color: var(--c-accent-line);
+    box-shadow: 0 0 0 3.5px var(--c-accent-soft);
+  }
+}
+@utility focus-glow {
+  outline: none;
+  &:focus-visible {
+    box-shadow: 0 0 0 3.5px var(--c-accent-soft), 0 0 0 1px var(--c-accent-line);
+  }
+}
+/* AI 引用名胶囊 {{openai_key}} */
+@utility ref-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent-ink);
+  border: 1px solid var(--c-accent-line);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+@utility redacted {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px dashed var(--c-line-strong);
+  color: var(--c-ink-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+@utility scroll-y {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-line-strong) transparent;
+}
+
+@layer base {
+  body.canvas { background: #DCDDE2; }
+  [data-theme="dark"] body.canvas { background: #08080A; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: none; } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  .anim-rise { animation: rise 220ms var(--ease-out) both; }
+  .anim-fade { animation: fade 160ms ease-out both; }
+}
+</style>
+</head>
+<body class="canvas min-h-screen font-sans text-ink">
+
+<header class="sticky top-0 z-[60] h-14 px-8 flex items-center gap-4 bg-sidebar border-b border-line">
+  <span class="size-6" id="brand"></span>
+  <div class="leading-tight"><div class="text-base font-semibold">Siphon v2 · Calm Glass</div><div class="text-xs text-ink-3">面板素净 · 玻璃只在控件上 · 一行一个高度 · 每个字段都有解释</div></div>
+  <div class="ml-auto flex items-center gap-3 text-sm text-ink-2">
+    <span>场景</span><div class="seg" data-group="scene"></div>
+    <span class="ml-3">外观</span><div class="seg" data-group="theme"></div>
+  </div>
+</header>
+
+<main class="py-10 flex flex-col items-center gap-12">
+  <div id="win"></div>
+  <div class="flex gap-12 items-start">
+    <div><div class="text-xs text-ink-2 mb-3 font-medium">解锁 · 主窗口锁定态</div><div id="unlock"></div></div>
+    <div><div class="text-xs text-ink-2 mb-3 font-medium">AI 使用审批 · 置顶浮窗 440 × 300</div><div id="approve"></div></div>
+  </div>
+</main>
+<div id="toasts" class="fixed left-1/2 -translate-x-1/2 bottom-8 z-[80] flex flex-col items-center gap-2"></div>
+
+<script>
+/* ============================ icons (lucide 风格) ============================ */
+const P = {
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  key:'<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17 6l3 3M14.5 8.5l2.5 2.5"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  shield:'<path d="M12 3 4.5 6v6c0 4.5 3.2 7.6 7.5 9 4.3-1.4 7.5-4.5 7.5-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  server:'<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  braces:'<path d="M8 3H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-1"/>',
+  plug:'<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/>',
+  list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  gear:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  lock:'<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><path d="M3 3l18 18"/>',
+  copy:'<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M15 9V5.5A2.5 2.5 0 0 0 12.5 3h-7A2.5 2.5 0 0 0 3 5.5v7A2.5 2.5 0 0 0 5.5 15H9"/>',
+  ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+  edit:'<path d="M16 3.5 20.5 8 8 20.5H3.5V16z"/>',
+  more:'<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
+  check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  x:'<path d="M6 6l12 12M18 6 6 18"/>',
+  chev:'<path d="m9 6 6 6-6 6"/>',
+  chevDown:'<path d="m6 9 6 6 6-6"/>',
+  back:'<path d="m15 6-6 6 6 6"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  bolt:'<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>',
+  ask:'<path d="M21 12a9 9 0 1 1-3.5-7.1"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01"/>',
+  ban:'<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  qr:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
+  dice:'<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>',
+  paste:'<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h4"/>',
+  refresh:'<path d="M3 12a9 9 0 0 1 15.4-6.4L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.4 6.4L3 16M3 21v-5h5"/>',
+  sort:'<path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4"/>',
+  finger:'<path d="M7 19c1-2 1.5-4.5 1.5-7a3.5 3.5 0 0 1 7 0c0 1.8-.2 3.6-.7 5.3M12 12c0 3.3-.7 6.2-2 8.5M4.5 15.5c.5-1.2.8-2.3.8-3.5a6.7 6.7 0 0 1 12.6-3.2M18.5 15c0 1.7-.2 3.3-.6 4.8"/>',
+  term:'<path d="m4 7 5 5-5 5M12 17h8"/>',
+  trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  sparkle:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4"/>',
+};
+const ic = (n, c='size-4', sw=1.7) => `<svg viewBox="0 0 24 24" class="${c} shrink-0" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${P[n]}</svg>`;
+const APP_ICON = `<svg viewBox="100 100 824 824" class="size-full"><defs><linearGradient id="ag" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2D3038"/><stop offset="1" stop-color="#131519"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="186" fill="url(#ag)"/><path d="M672 278H448A138 138 0 0 0 448 554H576A54 54 0 0 1 576 662H352A42 42 0 0 0 352 746H576A138 138 0 0 0 576 470H448A54 54 0 0 1 448 362H672A42 42 0 0 0 672 278Z" fill="none" stroke="#F2F3F5" stroke-width="36"/><path d="M672 608A96 96 0 0 1 576 704H352" fill="none" stroke="#F2F3F5" stroke-width="28" stroke-linecap="round"/></svg>`;
+const LOCKUP = `<svg viewBox="0 0 152 40" class="h-6 w-auto text-ink" aria-label="Siphon">  <defs><linearGradient id="lk" x1="0" y1="0" x2="0" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3A3D44"/><stop offset="1" stop-color="#1A1C20"/></linearGradient></defs>
+  <rect width="40" height="40" rx="9.5" fill="url(#lk)"/>
+  <rect x=".35" y=".35" width="39.3" height="39.3" rx="9.15" fill="none" stroke="#FFFFFF" stroke-opacity=".14" stroke-width=".7"/>
+  <path d="M27.6 10.85H16.95a4.575 4.575 0 0 0 0 9.15h6.1a4.575 4.575 0 0 1 0 9.15H12.4" fill="none" stroke="#F2F3F5" stroke-width="6.1" stroke-linecap="round"/>
+  <g transform="translate(49.4 4.16) scale(.66)" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26.5 10.5H11.75a6.75 6.75 0 0 0 0 13.5h8a6.75 6.75 0 0 1 0 13.5H5M37.5 20.5v17M48.5 20.5V46M76.5 10.5v27M76.5 29a8.5 8.5 0 0 1 17 0v8.5M132.5 20.5v17M132.5 29a8.5 8.5 0 0 1 17 0v8.5"/><circle cx="57" cy="29" r="8.5"/><circle cx="113" cy="29" r="8.5"/>
+    <circle cx="37.5" cy="12.5" r="3.1" stroke="none" fill="currentColor"/>
+  </g>
+</svg>`;
+const PIPE = (c='size-4') => `<svg viewBox="0 0 22 22" class="${c} shrink-0" fill="none" stroke="currentColor"><path d="M16 3.5H9A4.5 4.5 0 0 0 9 12.5H13A1.5 1.5 0 0 1 13 15.5H6A1.5 1.5 0 0 0 6 18.5H13A4.5 4.5 0 0 0 13 9.5H9A1.5 1.5 0 0 1 9 6.5H16A1.5 1.5 0 0 0 16 3.5Z" stroke-width="1.4"/><path d="M16 14A3 3 0 0 1 13 17H6" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+
+/* ============================ glass controls (原型模拟) ============================ */
+// sm = 32px（紧凑行：工具栏 / 详情操作），md = 40px（对话框底栏）
+const gb = (label, {icon='', tint=false, size='sm', act='', title='', cls='', disabled=false}={}) => {
+  const h = size==='md' ? 'h-10 text-base px-5 gap-2' : 'h-8 text-sm px-3.5 gap-1.5';
+  const only = !label ? (size==='md' ? '!w-10 !px-0' : '!w-8 !px-0') : '';
+  return `<button ${act?`data-act="${act}"`:''} title="${title}" ${disabled?'disabled':''} class="focus-glow inline-flex items-center justify-center rounded-full font-medium whitespace-nowrap transition active:scale-[.97] disabled:opacity-40 ${tint?'glass-tint':'glass'} ${h} ${only} ${cls}">${icon?ic(icon, size==='md'?'size-[18px]':'size-4'):''}${label}</button>`;
+};
+const group = (items) => `<div class="glass inline-flex items-center h-8 rounded-full p-0.5">${items.map(it => it==='|' ? '<span class="w-px h-4 bg-line-strong mx-0.5"></span>' :
+  `<button data-act="${it.act}" title="${it.title}" class="focus-glow h-7 ${it.label?'px-3 gap-1.5':'w-8'} rounded-full inline-flex items-center justify-center text-sm font-medium hover:bg-hover transition">${ic(it.icon,'size-4')}${it.label||''}</button>`).join('')}</div>`;
+const tabs = (opts, on, {act='', size='sm', full=false}={}) => `<div class="glass-track inline-flex ${full?'w-full':''} ${size==='md'?'h-10':'h-8'} p-[3px] rounded-full">${opts.map((o,i)=>`<button ${act?`data-act="${act}" data-v="${o.v}"`:''} class="focus-glow flex-1 px-3.5 whitespace-nowrap rounded-full text-sm font-medium inline-flex items-center justify-center gap-1.5 transition ${i===on?'glass':'text-ink-2 hover:text-ink'}">${o.label}</button>`).join('')}</div>`;
+const sw = (on, act='') => `<button ${act?`data-act="${act}"`:''} role="switch" aria-checked="${on}" class="focus-glow relative w-[46px] h-[28px] rounded-full shrink-0 transition ${on?'bg-accent':'glass-track'}"><span class="absolute top-[3px] size-[22px] rounded-full ${on?'bg-on-accent':'bg-white'} shadow-[0_1px_3px_rgba(0,0,0,.25),0_0_0_.5px_rgba(0,0,0,.06)] transition-all ${on?'left-[21px]':'left-[3px]'}"></span></button>`;
+const iconBtn = (n, act, title) => `<button data-act="${act}" title="${title}" class="focus-glow size-8 rounded-full grid place-items-center text-ink-2 hover:text-ink hover:bg-hover transition">${ic(n,'size-[17px]')}</button>`;
+const kbd = k => `<span class="inline-flex items-center h-5 px-1.5 rounded-md border border-line-strong text-[11px] text-ink-3 font-sans">${k}</span>`;
+const ref = h => `<span class="ref-chip">{{${h}}}</span>`;
+
+/* ============================ data ============================ */
+const H = 3600e3, now = Date.now();
+const CAT = {
+  api_key:{label:'API Key', icon:'key', desc:'调用云服务的密钥', ex:'OpenAI、火山引擎、Stripe'},
+  login:{label:'账号密码', icon:'user', desc:'网站或应用的登录信息', ex:'用户名 + 密码，可附两步验证'},
+  token:{label:'临时 Token', icon:'clock', desc:'会过期的访问令牌', ex:'GitHub PAT、AWS 临时凭证'},
+  totp:{label:'两步验证码', icon:'shield', desc:'6 位动态验证码', ex:'扫描或粘贴二维码即可'},
+  infra:{label:'服务器与设备', icon:'server', desc:'主机、数据库、路由器', ex:'IP、端口、SSH 账号'},
+  kv:{label:'其他密钥', icon:'braces', desc:'任意的名称 = 值', ex:'.env 配置、Webhook 密钥'},
+};
+const NAV = [['all','全部','grid'],['login','账号密码','user'],['api_key','API Key','key'],['token','临时 Token','clock'],['totp','两步验证码','shield'],['infra','服务器与设备','server'],['kv','其他密钥','braces']];
+const ACCESS = {
+  off:{label:'不允许', icon:'ban', desc:'AI 助手完全看不到这个条目', tone:'ink-3'},
+  ask:{label:'每次询问我', icon:'ask', desc:'AI 要用时弹窗请你确认，推荐', tone:'warn'},
+  auto:{label:'自动允许', icon:'bolt', desc:'在允许的网站上直接使用，不打扰你', tone:'ok'},
+};
+const items = [
+  {id:'volc', cat:'api_key', name:'火山引擎 · tapdrop', sub:'火山方舟 API', hue:18, secret:'ak-7f3b9c2e8d14a6f05b2c4e9d8a7f6772', url:'console.volcengine.com', ref:'volc_tapdrop', access:'ask', domains:['ark.cn-beijing.volces.com'], rotate:'定期更换', updated:'2 天前',
+   activity:[['Claude Code','2 小时前','ark.cn-beijing.volces.com','你批准了本次使用','ok'],['Cursor','昨天 21:14','ark.cn-beijing.volces.com','输出中 1 处密钥已遮盖','info']]},
+  {id:'openai', cat:'api_key', name:'OpenAI · 生产环境', sub:'platform.openai.com', hue:160, secret:'sk-proj-8fK2mQx7Lr0vB3nW9yTe4Za91F', url:'platform.openai.com', ref:'openai_key', access:'auto', domains:['api.openai.com'], rotate:'很少更换', updated:'3 周前', activity:[['Claude Code','12 分钟前','api.openai.com','已自动使用','ok']]},
+  {id:'github', cat:'token', name:'GitHub PAT', sub:'ci-deploy · repo 写权限', hue:265, secret:'github_pat_11AB7QZ0d9mKx2vL5rT8', exp:now+5*H+40*60e3, ttl:24*H, ref:'github_pat', access:'ask', domains:['api.github.com'], rotate:'经常更换', updated:'今天', activity:[]},
+  {id:'aws', cat:'token', name:'AWS 临时凭证', sub:'prod-readonly', hue:35, secret:'ASIA4XKQ7EXAMPLE9Z2P', exp:now+38*60e3, ttl:12*H, ref:'aws_session', access:'ask', domains:['*.amazonaws.com'], rotate:'经常更换', updated:'今天', activity:[]},
+  {id:'linear', cat:'login', name:'Linear', sub:'sheldon@siphon.dev', hue:235, user:'sheldon@siphon.dev', secret:'tR7#qLm2!vXp9Zk', totp:true, url:'linear.app', ref:'linear_login', access:'off', domains:[], rotate:'定期更换', updated:'1 个月前', activity:[]},
+  {id:'google', cat:'totp', name:'Google 账号', sub:'admin@siphon.dev', hue:210, user:'admin@siphon.dev', totp:true, ref:'google_2fa', access:'off', domains:[], rotate:'很少更换', updated:'半年前', activity:[]},
+  {id:'nas', cat:'infra', name:'家里的 NAS', sub:'192.168.1.20 · SSH', hue:200, host:'192.168.1.20', port:'22', user:'admin', secret:'n4s-Pa55!word', ref:'home_nas', access:'ask', domains:['192.168.1.20'], rotate:'很少更换', updated:'3 个月前', activity:[]},
+  {id:'supa', cat:'kv', name:'Supabase 项目配置', sub:'3 个字段', hue:140, kv:[['SUPABASE_URL','https://xyz.supabase.co',false],['SUPABASE_ANON_KEY','eyJhbGciOiJIUzI1NiIs…',true],['SERVICE_ROLE_KEY','eyJhbGciOiJIUzI1NiJ9…',true]], ref:'supabase', access:'auto', domains:['xyz.supabase.co'], rotate:'很少更换', updated:'上周', activity:[]},
+];
+
+const S = { theme:'light', scene:'main', nav:'all', sel:'volc', reveal:{}, q:'', aiOnly:false,
+  modal:null, // {step:1|2, cat, access, adv:false, detected:null, ttl:'24h', addTotp:false}
+};
+
+/* ============================ helpers ============================ */
+const $ = s => document.querySelector(s);
+const tile = (it, s=32, r=9) => `<span class="shrink-0 grid place-items-center font-semibold" style="width:${s}px;height:${s}px;border-radius:${r}px;background:var(--c-tile);color:var(--c-tile-ink);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 0 0 .5px rgba(0,0,0,.35);font-size:${Math.round(s*.42)}px">${it.name.slice(0,1)}</span>`;
+const mask = s => '•'.repeat(12) + s.slice(-4);
+const ttl = it => { const ms = it.exp - Date.now(); if (ms<=0) return {t:'已过期', c:'text-bad'};
+  const m = Math.floor(ms/60e3), h = Math.floor(m/60); return {t: h ? `${h} 小时 ${m%60} 分` : `${m} 分钟`, short: h ? `${h}h ${m%60}m` : `${m}m`, c: ms < H ? 'text-warn' : 'text-ink-2', pct: ms/it.ttl}; };
+const totp = id => { const st = Math.floor(Date.now()/30000); let h = 2166136261; for (const c of id+st) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; const s = String(h%1e6).padStart(6,'0'); return s.slice(0,3)+' '+s.slice(3); };
+const totpRem = () => 30 - Math.floor(Date.now()/1000)%30;
+function toast(msg, sub='', icon='check'){
+  const el = document.createElement('div');
+  el.className = 'glass anim-rise h-11 pl-4 pr-5 rounded-full flex items-center gap-2.5 text-sm font-medium';
+  el.innerHTML = `<span class="text-accent">${ic(icon,'size-4',2)}</span>${msg}${sub?`<span class="text-ink-3 font-normal">${sub}</span>`:''}`;
+  $('#toasts').appendChild(el); setTimeout(()=>{ el.style.transition='opacity .2s'; el.style.opacity='0'; setTimeout(()=>el.remove(),200); }, 2400);
+}
+
+/* ============================ window chrome ============================ */
+function toolbar(){
+  return `<div class="h-[52px] shrink-0 flex items-center gap-3 pl-[84px] pr-4 bg-sidebar border-b border-line relative" data-tauri-drag-region>
+    <div class="absolute left-[18px] top-1/2 -translate-y-1/2 flex gap-2"><i class="size-3 rounded-full bg-[#FF5F57]"></i><i class="size-3 rounded-full bg-[#FEBC2E]"></i><i class="size-3 rounded-full bg-[#28C840]"></i></div>
+    <div class="w-[172px] flex items-center">${LOCKUP}</div>
+    <label class="field h-8 w-[360px] flex items-center gap-2 px-3 text-ink-3">${ic('search','size-4')}
+      <input id="q" value="${S.q}" class="flex-1 bg-transparent outline-none text-sm text-ink placeholder:text-ink-3" placeholder="搜索名称、网站、AI 引用名">${kbd('⌘K')}</label>
+    <div class="ml-auto flex items-center gap-2">
+      ${gb('', {icon:'lock', act:'lock', title:'立即锁定 ⌘L'})}
+      ${gb('新建', {icon:'plus', tint:true, act:'new', title:'新建条目 ⌘N'})}
+    </div></div>`;
+}
+function sidebar(){
+  const cnt = k => items.filter(i => k==='all' || i.cat===k).length;
+  const row = ([k,l,i]) => `<button data-nav="${k}" class="focus-glow w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[13.5px] transition ${S.nav===k?'bg-press text-ink font-medium':'text-ink-2 hover:bg-hover hover:text-ink'}">
+      <span class="${S.nav===k?'text-accent':'text-ink-3'}">${ic(i,'size-[17px]')}</span><span class="flex-1 text-left">${l}</span>${k.length&&cnt(k)!==undefined&&!['guide','audit'].includes(k)?`<span class="text-xs text-ink-3 tabular">${cnt(k)}</span>`:''}</button>`;
+  return `<aside class="w-[224px] shrink-0 bg-sidebar border-r border-line flex flex-col px-3 py-4 gap-5">
+    <button class="focus-glow -mb-1 h-9 px-2.5 rounded-lg flex items-center gap-2 text-[13.5px] font-medium hover:bg-hover">${ic('lock','size-4 text-ink-3')}<span class="flex-1 text-left">个人保险库</span>${ic('chevDown','size-3.5 text-ink-3')}</button>
+    <div><div class="px-2.5 mb-1.5 text-xs font-medium text-ink-3">条目</div><div class="flex flex-col gap-0.5">${NAV.map(row).join('')}</div></div>
+    <div><div class="px-2.5 mb-1.5 text-xs font-medium text-ink-3">AI 助手</div><div class="flex flex-col gap-0.5">
+      ${[['guide','连接 AI 助手','plug'],['audit','使用记录','list']].map(([k,l,i])=>`<button data-nav="${k}" class="focus-glow w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[13.5px] transition ${S.nav===k?'bg-press text-ink font-medium':'text-ink-2 hover:bg-hover hover:text-ink'}"><span class="${S.nav===k?'text-accent':'text-ink-3'}">${ic(i,'size-[17px]')}</span><span class="flex-1 text-left">${l}</span>${k==='audit'?'<span class="size-1.5 rounded-full bg-warn"></span>':''}</button>`).join('')}</div></div>
+    <div class="mt-auto">
+      <button class="w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[13.5px] text-ink-2 hover:bg-hover">${ic('gear','size-[17px] text-ink-3')}设置</button>
+      <div class="mt-3 mx-2.5 pt-3 border-t border-line text-xs text-ink-3 leading-relaxed">${ic('lock','size-3 inline -mt-0.5 mr-1')}已加密保存在本机<br>15 分钟无操作后自动锁定</div>
+    </div></aside>`;
+}
+function filtered(){ const q = S.q.trim().toLowerCase(); return items.filter(i => (S.nav==='all'||i.cat===S.nav) && (!q || (i.name+i.sub+i.ref+(i.url||'')).toLowerCase().includes(q))); }
+function list(){
+  const L = filtered(), title = (NAV.find(n=>n[0]===S.nav)||[])[1];
+  return `<section class="w-[300px] shrink-0 bg-list border-r border-line flex flex-col">
+    <div class="h-12 shrink-0 px-4 flex items-center gap-2"><span class="text-base font-semibold">${title}</span><span class="text-sm text-ink-3 tabular">${L.length}</span>
+      <span class="ml-auto">${iconBtn('sort','sort','排序：最近使用')}</span></div>
+    <div id="list" class="scroll-y flex-1 px-2 pb-3 flex flex-col gap-0.5">
+      ${L.map(it => { const on = it.id===S.sel; let meta = '';
+        if (it.cat==='token'){ const t = ttl(it); meta = `<span class="text-xs tabular ${t.c}">${t.short||t.t}</span>`; }
+        else if (it.access!=='off') meta = `<span title="AI ${ACCESS[it.access].label}" class="text-ink-3">${PIPE('size-[15px]')}</span>`;
+        return `<button data-sel="${it.id}" class="focus-glow w-full h-[58px] shrink-0 px-2.5 rounded-xl flex items-center gap-3 text-left transition ${on?'bg-sel':'hover:bg-hover'}">
+          ${tile(it, 34, 10)}<span class="flex-1 min-w-0"><span class="block truncate text-[14px] font-medium">${it.name}</span><span class="block truncate text-sm text-ink-2">${CAT[it.cat].label} · ${it.sub}</span></span>${meta}</button>`; }).join('')}
+      ${!L.length?`<div class="text-center text-sm text-ink-3 mt-16">没有找到「${S.q}」</div>`:''}
+    </div></section>`;
+}
+
+/* ============================ detail ============================ */
+function fieldRow(label, value, actions='', {mono=true, sub=''}={}){
+  return `<div class="group min-h-[60px] px-4 py-2.5 flex items-center gap-3 border-b border-line last:border-b-0">
+    <div class="flex-1 min-w-0"><div class="text-sm text-ink-2 mb-0.5">${label}</div><div class="${mono?'font-mono text-[14.5px] tracking-wide':'text-base'} truncate">${value}</div>${sub?`<div class="text-xs text-ink-3 mt-0.5">${sub}</div>`:''}</div>
+    <div class="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition">${actions}</div></div>`;
+}
+const secretRow = (it, label) => { const r = S.reveal[it.id];
+  return fieldRow(label, r ? it.secret : `<span class="text-ink-2 tracking-[.12em]">${mask(it.secret)}</span>`, iconBtn(r?'eyeoff':'eye','reveal',r?'隐藏':'显示') + iconBtn('copy','copy','复制，30 秒后自动清除剪贴板')); };
+function credentials(it){
+  const copyBtn = iconBtn('copy','copy-plain','复制');
+  switch (it.cat){
+    case 'api_key': return secretRow(it,'API Key') + fieldRow('控制台网址', it.url, iconBtn('ext','open','在浏览器打开'), {mono:false});
+    case 'login': return fieldRow('用户名', it.user, copyBtn, {mono:false}) + secretRow(it,'密码') + totpRow(it) + fieldRow('登录网址', it.url, iconBtn('ext','open','打开'), {mono:false});
+    case 'totp': return totpRow(it) + fieldRow('账号', it.user, copyBtn, {mono:false});
+    case 'infra': return fieldRow('地址', `${it.host}<span class="text-ink-3">:${it.port}</span>`, copyBtn) + fieldRow('用户名', it.user, copyBtn, {mono:false}) + secretRow(it,'密码');
+    case 'kv': return it.kv.map(([k,v,s]) => fieldRow(k, s && !S.reveal[it.id] ? `<span class="text-ink-2 tracking-[.12em]">${'•'.repeat(14)}</span>` : v, (s?iconBtn(S.reveal[it.id]?'eyeoff':'eye','reveal','显示'):'')+copyBtn)).join('');
+    case 'token': { const t = ttl(it); return secretRow(it,'Token') + `<div class="px-4 py-3.5">
+        <div class="flex items-center justify-between text-sm mb-2"><span class="text-ink-2">有效期</span><span class="tabular font-medium ${t.c}" data-ttl="${it.id}">还剩 ${t.t}</span></div>
+        <div class="h-1.5 rounded-full glass-track overflow-hidden"><div class="h-full rounded-full ${t.c==='text-warn'?'bg-warn':'bg-accent'}" style="width:${Math.max(3,(t.pct||0)*100)}%"></div></div>
+        <div class="flex items-center gap-3 mt-3">${gb('粘贴新 Token 并续期', {icon:'paste', act:'renew'})}<span class="text-xs text-ink-3">从剪贴板读取新值，旧值保留在历史中</span></div></div>`; }
+  }
+}
+function totpRow(it){
+  const rem = totpRem(), C = 2*Math.PI*9;
+  return `<div class="group min-h-[64px] px-4 py-2.5 flex items-center gap-3 border-b border-line last:border-b-0">
+    <div class="flex-1"><div class="text-sm text-ink-2 mb-0.5">两步验证码</div><div class="font-mono text-[22px] font-semibold tracking-[.14em] tabular" data-totp="${it.id}">${totp(it.id)}</div></div>
+    <span class="relative size-8 grid place-items-center"><svg viewBox="0 0 22 22" class="absolute inset-0 -rotate-90"><circle cx="11" cy="11" r="9" fill="none" stroke="var(--c-line-strong)" stroke-width="2"/><circle data-ring cx="11" cy="11" r="9" fill="none" stroke="${rem<=5?'var(--c-warn)':'var(--c-accent)'}" stroke-width="2" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-rem/30)}"/></svg><span data-rem class="text-[11px] tabular text-ink-2">${rem}</span></span>
+    ${iconBtn('copy','copy-totp','复制验证码')}</div>`;
+}
+function aiSection(it){
+  const a = ACCESS[it.access];
+  const summary = it.access==='off' ? 'AI 助手看不到这个条目，也无法使用它。'
+    : it.access==='ask' ? `AI 助手可以用 ${ref(it.ref)} 引用它；每次使用前，Siphon 会弹窗请你确认。`
+    : `AI 助手可以用 ${ref(it.ref)} 直接使用它，但只会发往下面允许的网站。`;
+  return `<section>
+    <div class="flex items-center gap-2 mb-2.5"><h3 class="text-md font-semibold">AI 使用权限</h3>
+      <span class="group relative text-ink-3 cursor-help">${ic('info','size-4')}
+        <span class="hidden group-hover:block absolute left-6 -top-2 w-[300px] p-3 rounded-xl bg-window shadow-pop text-sm text-ink-2 leading-relaxed font-normal z-10">AI 助手（Claude Code、Cursor 等）只会看到「引用名」。真正的密钥在执行时由 Siphon 在本机填入，AI 的输出里如果出现密钥，也会被自动遮盖成 <span class="redacted">[已遮盖]</span>。</span></span></div>
+    <div class="rounded-2xl bg-group">
+      <div class="p-4 flex items-start gap-3">
+        <span class="size-9 rounded-full grid place-items-center shrink-0 ${it.access==='off'?'bg-press text-ink-3':it.access==='ask'?'bg-warn-soft text-warn':'bg-ok-soft text-ok'}">${ic(a.icon,'size-[18px]')}</span>
+        <div class="flex-1 min-w-0"><div class="text-base font-medium">${a.label}</div><div class="text-sm text-ink-2 mt-0.5 leading-relaxed">${summary}</div></div>
+      </div>
+      <div class="px-4 pb-4">${tabs(Object.entries(ACCESS).map(([v,o])=>({v,label:o.label})), Object.keys(ACCESS).indexOf(it.access), {act:'access', full:true})}</div>
+      ${it.access==='off' ? '' : `
+      <div class="border-t border-line px-4 py-3.5 flex items-center gap-3">
+        <div class="flex-1"><div class="text-sm text-ink-2 mb-1">AI 引用名</div><div class="flex items-center gap-2">${ref(it.ref)}<span class="text-xs text-ink-3">写在提示词或命令里，执行时自动替换为真实密钥</span></div></div>
+        ${iconBtn('copy','copy-ref','复制引用名')}</div>
+      <div class="border-t border-line px-4 py-3.5">
+        <div class="text-sm text-ink-2 mb-2">只允许发送到这些网站</div>
+        <div class="flex flex-wrap gap-2">${it.domains.map(d=>`<span class="h-7 pl-3 pr-2 rounded-full bg-window border border-line text-sm font-mono flex items-center gap-1.5">${d}<span class="text-ink-3 hover:text-ink cursor-pointer">${ic('x','size-3.5')}</span></span>`).join('')}
+          <button class="h-7 px-3 rounded-full border border-dashed border-line-strong text-sm text-ink-2 hover:text-ink flex items-center gap-1">${ic('plus','size-3.5')}添加网站</button></div>
+        <div class="text-xs text-ink-3 mt-2">如果 AI 想把密钥发往其他网站，会被直接拦截。</div></div>`}
+    </div></section>`;
+}
+function activity(it){
+  if (!it.activity.length) return `<section><h3 class="text-md font-semibold mb-2.5">最近使用</h3><div class="rounded-2xl border border-dashed border-line-strong px-4 py-5 text-sm text-ink-3 text-center">还没有 AI 助手使用过它</div></section>`;
+  return `<section><div class="flex items-center mb-2.5"><h3 class="text-md font-semibold">最近使用</h3><button data-nav="audit" class="ml-auto text-sm text-accent-ink hover:underline">查看全部</button></div>
+    <div class="rounded-2xl bg-group">${it.activity.map(([who,when,where,what,tone])=>`<div class="px-4 py-3 flex items-center gap-3 border-b border-line last:border-b-0">
+      <span class="size-8 rounded-full bg-window border border-line grid place-items-center text-ink-2">${ic('term','size-4')}</span>
+      <div class="flex-1 min-w-0"><div class="text-sm"><span class="font-medium">${who}</span><span class="text-ink-2"> · ${what}</span></div><div class="text-xs text-ink-3 font-mono truncate">${where}</div></div>
+      <span class="text-xs text-ink-3 whitespace-nowrap">${when}</span></div>`).join('')}</div></section>`;
+}
+function detail(){
+  const it = items.find(i=>i.id===S.sel);
+  if (!it || !filtered().includes(it)) return `<section class="flex-1 bg-window grid place-items-center text-ink-3">选择一个条目</section>`;
+  const warn = it.cat==='token' && it.exp - Date.now() < H ? `<div class="rounded-xl bg-warn-soft px-4 py-3 flex items-center gap-3 text-sm"><span class="text-warn">${ic('clock','size-[18px]')}</span><span class="flex-1">这个 Token 将在 <b class="tabular">${ttl(it).t}</b>后过期，过期后 AI 将无法使用。</span>${gb('现在续期',{act:'renew'})}</div>` : '';
+  return `<section class="flex-1 min-w-0 bg-window scroll-y">
+    <div class="max-w-[680px] mx-auto px-8 pt-7 pb-10 flex flex-col gap-7">
+      <div class="flex items-start gap-4">
+        ${tile(it, 56, 15)}
+        <div class="flex-1 min-w-0 pt-0.5"><h2 class="text-xl font-semibold tracking-tight truncate">${it.name}</h2>
+          <div class="mt-1 flex items-center gap-2 text-sm text-ink-2"><span class="inline-flex items-center gap-1">${ic(CAT[it.cat].icon,'size-3.5')}${CAT[it.cat].label}</span><span class="text-ink-3">·</span><span>${it.rotate}</span><span class="text-ink-3">·</span><span>更新于 ${it.updated}</span></div></div>
+        <div class="flex items-center gap-2 pt-1">${gb('编辑',{icon:'edit', act:'edit'})}${gb('',{icon:'more', act:'more', title:'更多'})}</div>
+      </div>
+      ${warn}
+      <section><h3 class="text-md font-semibold mb-2.5">凭据</h3><div class="rounded-2xl bg-group">${credentials(it)}</div></section>
+      ${aiSection(it)}
+      ${activity(it)}
+    </div></section>`;
+}
+
+/* ============================ AI guide / audit (简版) ============================ */
+function guide(){
+  const step = (n,t,d,body) => `<div class="flex gap-4"><span class="size-7 shrink-0 rounded-full bg-accent-soft text-accent-ink grid place-items-center text-sm font-semibold">${n}</span><div class="flex-1"><div class="text-base font-semibold">${t}</div><div class="text-sm text-ink-2 mt-0.5 mb-3 leading-relaxed">${d}</div>${body}</div></div>`;
+  const client = (n,on,path) => `<div class="h-14 px-4 flex items-center gap-3 border-b border-line last:border-b-0"><span class="size-8 rounded-lg bg-window border border-line grid place-items-center">${ic('term','size-4 text-ink-2')}</span><div class="flex-1"><div class="text-base font-medium">${n}</div><div class="text-xs text-ink-3 font-mono">${path}</div></div>${on?`<span class="text-sm text-ok flex items-center gap-1.5"><span class="size-2 rounded-full bg-ok"></span>已连接</span>`:gb('一键连接')}</div>`;
+  return `<section class="flex-1 bg-window scroll-y"><div class="max-w-[680px] mx-auto px-8 py-8 flex flex-col gap-8">
+    <div><h2 class="text-xl font-semibold tracking-tight">连接 AI 助手</h2><p class="text-base text-ink-2 mt-1.5 leading-relaxed">连接后，AI 助手可以通过「引用名」使用你的密钥，而永远拿不到明文。三步完成。</p></div>
+    ${step(1,'选择你在用的 AI 助手','Siphon 会自动写入它的配置文件，不需要你复制任何密钥。',`<div class="rounded-2xl bg-group">${client('Claude Code',true,'~/.claude.json')}${client('Cursor',false,'.cursor/mcp.json')}${client('Codex CLI',false,'~/.codex/config.toml')}</div>`)}
+    ${step(2,'在提示词或命令里写引用名','把密钥换成 {{引用名}}，即使提交到 Git 也不会泄露。',`<div class="rounded-2xl bg-group px-4 py-3.5 font-mono text-sm leading-7 text-ink-2">curl https://api.openai.com/v1/models \\<br>&nbsp;&nbsp;-H "Authorization: Bearer ${ref('openai_key')}"</div>`)}
+    ${step(3,'测试一次','Siphon 会填入密钥、执行请求，并检查输出里是否残留明文。',gb('运行测试',{tint:true, act:'probe'}) + '<span id="probe" class="ml-3 text-sm text-ink-3"></span>')}
+  </div></section>`;
+}
+function audit(){
+  const rows = [['14:02','Claude Code','火山引擎 · tapdrop','你批准了本次使用','ok'],['13:58','Cursor','OpenAI · 生产环境','输出中 1 处密钥已遮盖','info'],['13:52','Codex','GitHub PAT','已拦截：目标网站不在允许列表','bad'],['13:47','Claude Code','OpenAI · 生产环境','已自动使用','ok'],['13:31','Claude Code','AWS 临时凭证','已暂停：Token 已过期','warn']];
+  const tone = {ok:['bg-ok','允许'],info:['bg-accent','遮盖'],bad:['bg-bad','拦截'],warn:['bg-warn','暂停']};
+  return `<section class="flex-1 bg-window scroll-y"><div class="max-w-[760px] mx-auto px-8 py-8">
+    <div class="flex items-end mb-5"><div><h2 class="text-xl font-semibold tracking-tight">使用记录</h2><p class="text-sm text-ink-2 mt-1">今天 AI 助手使用了 128 次密钥，0 次明文外泄。</p></div>
+      <div class="ml-auto">${tabs([{label:'全部'},{label:'需要关注'}],0)}</div></div>
+    <div class="rounded-2xl bg-group">${rows.map(([t,who,item,what,k])=>`<div class="h-16 px-4 flex items-center gap-4 border-b border-line last:border-b-0">
+      <span class="w-11 text-sm text-ink-3 tabular">${t}</span><span class="size-2 rounded-full ${tone[k][0]}"></span>
+      <div class="flex-1 min-w-0"><div class="text-base"><span class="font-medium">${who}</span> <span class="text-ink-2">使用了</span> <span class="font-medium">${item}</span></div><div class="text-sm text-ink-2">${what}</div></div>
+      ${iconBtn('chev','x','详情')}</div>`).join('')}</div></div></section>`;
+}
+
+/* ============================ create / edit dialog ============================ */
+function label(t, {opt=false, hint=''}={}){ return `<div class="flex items-baseline gap-2 mb-1.5"><span class="text-sm font-medium">${t}</span>${opt?'<span class="text-xs text-ink-3">可选</span>':''}${hint?`<span class="ml-auto text-xs text-ink-3">${hint}</span>`:''}</div>`; }
+function input(ph, {mono=false, val='', suffix='', id=''}={}){ return `<label class="field h-10 flex items-center gap-2 px-3"><input ${id?`id="${id}"`:''} value="${val}" placeholder="${ph}" class="flex-1 min-w-0 bg-transparent outline-none text-base placeholder:text-ink-3 ${mono?'font-mono text-[14px]':''}">${suffix}</label>`; }
+const help = t => `<div class="text-xs text-ink-3 mt-1.5 leading-relaxed">${t}</div>`;
+const fld = (l, inp, h='', o={}) => `<div>${label(l,o)}${inp}${h?help(h):''}</div>`;
+const secretSuffix = `<span class="flex -mr-1">${iconBtn('eye','x','显示')}</span>`;
+function formBody(m){
+  const nm = fld('名称', input(m.cat==='api_key'?'例如：OpenAI · 生产环境':m.cat==='login'?'例如：公司邮箱':m.cat==='infra'?'例如：家里的 NAS':'例如：GitHub CI Token', {id:'f-name', val:m.name||''}), '只给你自己看，方便以后搜索。');
+  const url = (l='网址') => fld(l, input('https://', {mono:true}), '', {opt:true});
+  const totpBox = `<div class="rounded-xl border-2 border-dashed border-line-strong bg-group px-4 py-5 flex items-center gap-4">
+      <span class="size-11 rounded-xl bg-window border border-line grid place-items-center text-ink-2">${ic('qr','size-6')}</span>
+      <div class="flex-1"><div class="text-base font-medium">把二维码截图拖到这里</div><div class="text-sm text-ink-2">或按 ⌘V 粘贴截图 / otpauth:// 链接，自动识别</div></div>
+      <button class="text-sm text-accent-ink hover:underline whitespace-nowrap">手动输入密钥</button></div>`;
+  let main = '';
+  switch (m.cat){
+    case 'api_key': main = nm + fld('API Key', input('粘贴密钥，例如 sk-…', {mono:true, val:m.secret||'', suffix:secretSuffix}), '只保存在这台电脑上，使用 AES-256 加密。') + url('控制台网址'); break;
+    case 'login': main = nm + `<div class="grid grid-cols-2 gap-4">${fld('用户名或邮箱', input('name@example.com'))}${fld('密码', input('', {mono:true, suffix:`<span class="flex -mr-1">${iconBtn('dice','x','生成强密码')}${iconBtn('eye','x','显示')}</span>`}))}</div>` + url('登录网址') +
+        (m.addTotp ? fld('两步验证', totpBox, '添加后，登录时可以直接复制 6 位验证码。') : `<button data-act="add-totp" class="self-start h-9 px-3 -ml-1 rounded-lg text-sm text-accent-ink hover:bg-accent-soft flex items-center gap-1.5">${ic('plus','size-4')}添加两步验证（可选）</button>`); break;
+    case 'token': main = nm + fld('Token', input('粘贴 Token', {mono:true, val:m.secret||'', suffix:secretSuffix})) +
+        `<div>${label('多久后过期')}${tabs(['1 小时','8 小时','24 小时','7 天','自定义'].map((l,i)=>({label:l, v:i})), m.ttlIdx ?? 2, {act:'ttl', full:true})}${help('到期后 AI 会自动停止使用它，Siphon 会提醒你粘贴新的 Token。')}</div>` + url(); break;
+    case 'totp': main = fld('二维码', totpBox) + nm + fld('账号', input('name@example.com'), '用于区分同一网站的多个账号。', {opt:true}); break;
+    case 'infra': main = nm + `<div class="grid grid-cols-[1fr_120px] gap-4">${fld('主机地址', input('192.168.1.20 或 db.example.com', {mono:true}))}${fld('端口', input('22', {mono:true}))}</div>
+        <div class="grid grid-cols-2 gap-4">${fld('用户名', input('root'))}${fld('密码或私钥', input('', {mono:true, suffix:secretSuffix}))}</div>`; break;
+    case 'kv': main = nm + `<div>${label('字段', {hint:'可以直接粘贴 .env 内容'})}<div class="rounded-xl bg-group p-2 flex flex-col gap-2">
+        ${[['SUPABASE_URL','https://…',false],['SERVICE_ROLE_KEY','',true]].map(([k,v,s])=>`<div class="grid grid-cols-[180px_1fr_auto] gap-2 items-center">${input('名称', {mono:true, val:k})}${input('值', {mono:true, val:v, suffix: s?secretSuffix:''})}<label class="flex items-center gap-1.5 text-xs text-ink-2 px-1"><input type="checkbox" ${s?'checked':''} class="accent-[var(--c-accent)]">保密</label></div>`).join('')}
+        <button class="self-start h-8 px-2.5 rounded-lg text-sm text-accent-ink hover:bg-accent-soft flex items-center gap-1.5">${ic('plus','size-4')}添加字段</button></div></div>`; break;
+  }
+  const access = `<section class="flex flex-col gap-3">
+      <div><div class="text-md font-semibold">AI 助手可以使用它吗？</div><div class="text-sm text-ink-2 mt-0.5">AI 永远看不到明文，只能通过「引用名」让 Siphon 代为填入。</div></div>
+      <div class="grid grid-cols-3 gap-2.5">${Object.entries(ACCESS).map(([k,o])=>`<button data-act="m-access" data-v="${k}" class="focus-glow text-left rounded-xl p-3.5 border transition ${m.access===k?'border-accent bg-accent-soft':'border-line hover:border-line-strong bg-window'}">
+        <div class="flex items-center gap-2"><span class="${m.access===k?'text-accent':'text-ink-3'}">${ic(o.icon,'size-[18px]')}</span><span class="text-base font-medium">${o.label}</span>${k==='ask'?'<span class="ml-auto text-[11px] text-accent-ink font-medium">推荐</span>':''}</div>
+        <div class="text-xs text-ink-2 mt-1.5 leading-relaxed">${o.desc}</div></button>`).join('')}</div>
+      ${m.access!=='off' ? `<div class="grid grid-cols-2 gap-4 mt-1">
+        ${fld('AI 引用名', input('', {mono:true, val:m.ref||'openai_prod', suffix:'<span class="text-xs text-ink-3 whitespace-nowrap">已根据名称生成</span>'}), `AI 在命令里写 <span class="font-mono text-accent-ink">{{${m.ref||'openai_prod'}}}</span>，执行时替换为真实密钥。`)}
+        ${fld('只允许发送到', input('api.openai.com', {mono:true}), '其他网站的请求会被拦截。留空则不限制（不推荐）。')}</div>` : ''}
+    </section>`;
+  const adv = `<section>
+      <button data-act="adv" class="flex items-center gap-1.5 text-sm font-medium text-ink-2 hover:text-ink">${ic(m.adv?'chevDown':'chev','size-4')}更多选项<span class="font-normal text-ink-3">· 更换提醒、自定义字段、备注</span></button>
+      ${m.adv ? `<div class="mt-4 flex flex-col gap-5 pl-5">
+        <div>${label('多久提醒你更换一次')}${tabs([{label:'不提醒'},{label:'每 90 天'},{label:'每 30 天'}],1,{full:true})}${help('到期时在列表中标黄提醒。临时 Token 按上面的过期时间处理。')}</div>
+        ${fld('备注', `<label class="field flex px-3 py-2"><textarea class="w-full h-16 bg-transparent outline-none resize-none text-base placeholder:text-ink-3" placeholder="只有你能看到，不会提供给 AI"></textarea></label>`)}
+        <button class="self-start h-8 px-2.5 -ml-2.5 rounded-lg text-sm text-accent-ink hover:bg-accent-soft flex items-center gap-1.5">${ic('plus','size-4')}添加自定义字段</button></div>` : ''}
+    </section>`;
+  return `<div class="flex flex-col gap-5">${main}</div><div class="h-px shrink-0 bg-line"></div>${access}<div class="h-px shrink-0 bg-line"></div>${adv}`;
+}
+function modal(){
+  const m = S.modal; if (!m) return '';
+  const head = (title, sub, back=false) => `<div class="shrink-0 px-7 pt-6 pb-4 flex items-start gap-3">
+      ${back?`<button data-act="m-back" class="focus-glow -ml-2 mt-0.5 size-8 rounded-full grid place-items-center text-ink-2 hover:bg-hover">${ic('back','size-5')}</button>`:''}
+      <div class="flex-1"><div class="text-lg font-semibold tracking-tight">${title}</div><div class="text-sm text-ink-2 mt-0.5">${sub}</div></div>
+      <button data-act="m-close" class="focus-glow size-8 rounded-full grid place-items-center text-ink-3 hover:bg-hover hover:text-ink">${ic('x','size-[18px]')}</button></div>`;
+  let body;
+  if (m.step===1){
+    body = head('新建条目', '先选择要保存的类型，或者直接粘贴，Siphon 会自动识别。') + `
+    <div class="px-7 pb-7 flex flex-col gap-5">
+      <label class="field h-12 flex items-center gap-3 px-4">${ic('paste','size-5 text-ink-3')}<input id="smart" class="flex-1 bg-transparent outline-none text-base placeholder:text-ink-3" placeholder="粘贴密钥、otpauth:// 链接或二维码截图…">${kbd('⌘V')}</label>
+      <div id="detect" class="-mt-3 h-5 text-sm text-ink-3">试试输入 <span class="font-mono">sk-</span>、<span class="font-mono">github_pat_</span> 或 <span class="font-mono">otpauth://</span></div>
+      <div class="grid grid-cols-3 gap-3">${Object.entries(CAT).map(([k,c])=>`<button data-act="pick" data-v="${k}" class="focus-glow group text-left rounded-2xl border border-line bg-window p-4 hover:border-accent-line hover:bg-accent-soft transition">
+        <span class="size-10 rounded-xl bg-group grid place-items-center text-ink-2 group-hover:text-accent group-hover:bg-window transition">${ic(c.icon,'size-5')}</span>
+        <div class="text-base font-semibold mt-3">${c.label}</div><div class="text-sm text-ink-2 mt-0.5">${c.desc}</div><div class="text-xs text-ink-3 mt-1.5">${c.ex}</div></button>`).join('')}</div>
+    </div>`;
+  } else {
+    const c = CAT[m.cat];
+    body = head(`新建${/^[A-Za-z]/.test(c.label)?' ':''}${c.label}`, c.desc + (m.detected?` · <span class="text-accent-ink">已根据粘贴内容自动识别</span>`:''), true) + `
+    <div class="flex-1 min-h-0 scroll-y px-7 pb-6 flex flex-col gap-6">${formBody(m)}</div>
+    <div class="shrink-0 h-[72px] px-7 border-t border-line flex items-center gap-3">
+      <span class="text-xs text-ink-3 flex items-center gap-1.5">${ic('lock','size-3.5')}只保存在这台电脑上</span>
+      <span class="flex-1"></span>${gb('取消',{size:'md', act:'m-close'})}${gb('创建',{size:'md', tint:true, act:'m-save', cls:'min-w-[96px]'})}</div>`;
+  }
+  return `<div class="absolute inset-0 z-30 bg-scrim anim-fade" data-act="m-close-bg"></div>
+    <div class="absolute z-40 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[640px] ${m.step===1?'':'h-[600px]'} max-h-[620px] rounded-3xl bg-window shadow-dialog flex flex-col overflow-hidden anim-rise">${body}</div>`;
+}
+
+/* ============================ unlock / approve ============================ */
+function unlockView(h=''){
+  return `<div class="${h} bg-window flex flex-col items-center justify-center">
+    <div class="size-[72px] mb-5">${APP_ICON}</div>
+    <div class="text-xl font-semibold tracking-tight">Siphon 已锁定</div>
+    <div class="text-sm text-ink-2 mt-1 mb-7">输入主密码，或使用 Touch ID 解锁</div>
+    <form data-unlock class="w-[300px] flex flex-col gap-3">
+      <label class="field h-11 flex items-center gap-2 pl-4 pr-1.5"><input type="password" placeholder="主密码" class="flex-1 bg-transparent outline-none text-base placeholder:text-ink-3">
+        <button class="glass-tint size-8 rounded-full grid place-items-center">${ic('chev','size-4',2.2)}</button></label>
+      ${gb('使用 Touch ID',{icon:'finger', size:'md', act:'bio', cls:'w-full'})}
+    </form>
+    <div class="mt-8 text-xs text-ink-3">忘记主密码将无法恢复数据 · <span class="text-accent-ink">了解恢复方式</span></div></div>`;
+}
+function approveView(){
+  return `<div class="w-[440px] rounded-3xl bg-window shadow-dialog overflow-hidden">
+    <div class="px-6 pt-5 pb-4 flex items-start gap-3">
+      <span class="size-10 rounded-xl bg-group grid place-items-center">${ic('term','size-5 text-ink-2')}</span>
+      <div class="flex-1"><div class="text-base font-semibold">Claude Code 想使用一个密钥</div><div class="text-sm text-ink-2 mt-0.5">${ref('stripe_live')} · Stripe Live</div></div>
+      <span class="h-6 px-2 rounded-full bg-bad-soft text-bad text-xs font-medium flex items-center">生产环境</span></div>
+    <div class="mx-6 rounded-xl bg-group px-3.5 py-3 font-mono text-[12.5px] leading-6 text-ink-2">curl -X POST https://api.stripe.com/v1/refunds \\<br>&nbsp;&nbsp;-u {{stripe_live}}: -d charge=ch_3Px…</div>
+    <div class="mx-6 mt-3 flex items-center gap-2 text-sm"><span class="text-ok">${ic('check','size-4',2.2)}</span><span class="text-ink-2">发送到 <span class="font-mono text-ink">api.stripe.com</span>，在允许列表中</span></div>
+    <div class="px-6 py-5 flex items-center gap-2.5">
+      ${gb('拒绝',{size:'md', cls:'!text-bad'})}<span class="flex-1"></span>${gb('10 分钟内都允许',{size:'md'})}${gb('允许这一次',{size:'md', tint:true})}</div>
+    <div class="px-6 pb-4 -mt-2 text-xs text-ink-3">30 秒内不处理将自动拒绝 · Esc 拒绝 · ⏎ 允许这一次</div></div>`;
+}
+
+/* ============================ render ============================ */
+function segCtl(group, opts){ return tabs(opts.map(([v,l])=>({v,label:l})), opts.findIndex(o=>o[0]===S[group]), {act:'seg-'+group}); }
+function render(){
+  document.documentElement.dataset.theme = S.theme;
+  document.documentElement.style.setProperty('--tl', S.theme==='dark' ? '22%' : '93%'); document.documentElement.style.setProperty('--ts', S.theme==='dark' ? '30%' : '85%');
+  document.documentElement.style.setProperty('--tt', S.theme==='dark' ? '72%' : '38%');
+  $('[data-group=scene]').outerHTML = `<div class="seg" data-group="scene">${segCtl('scene',[['main','主窗口'],['new','新建条目'],['form','填写表单'],['locked','锁定']])}</div>`;
+  $('[data-group=theme]').outerHTML = `<div class="seg" data-group="theme">${segCtl('theme',[['light','浅色'],['dark','深色']])}</div>`;
+  $('#brand').innerHTML = APP_ICON;
+  const fq = document.activeElement?.id;
+  const center = S.nav==='guide' ? guide() : S.nav==='audit' ? audit() : list() + detail();
+  $('#win').innerHTML = `<div class="relative w-[1120px] h-[720px] rounded-[14px] overflow-hidden bg-window shadow-[0_0_0_.5px_rgba(0,0,0,.25),0_30px_80px_rgba(0,0,0,.25)] flex flex-col">
+    ${toolbar()}<div class="flex-1 min-h-0 flex">${S.scene==='locked' ? unlockView('flex-1') : sidebar() + center}</div>${modal()}</div>`;
+  $('#unlock').innerHTML = `<div class="w-[520px] h-[420px] rounded-[14px] overflow-hidden shadow-[0_0_0_.5px_rgba(0,0,0,.2),0_20px_50px_rgba(0,0,0,.2)] flex">${unlockView('flex-1')}</div>`;
+  $('#approve').innerHTML = approveView();
+  if (fq && document.getElementById(fq)) { const el = document.getElementById(fq); el.focus(); el.setSelectionRange?.(el.value.length, el.value.length); }
+}
+function setScene(s){
+  S.scene = s; S.modal = null;
+  if (s==='new') S.modal = {step:1, access:'ask'};
+  if (s==='form') S.modal = {step:2, cat:'api_key', access:'ask', adv:false, name:'OpenAI · 生产环境', ref:'openai_prod'};
+  render();
+}
+
+/* ============================ events ============================ */
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-act],[data-nav],[data-sel]'); if (!t) return;
+  const it = items.find(i=>i.id===S.sel);
+  if (t.dataset.nav){ S.nav = t.dataset.nav; const f = filtered(); if (f.length && !f.includes(it)) S.sel = f[0].id; return render(); }
+  if (t.dataset.sel){ S.sel = t.dataset.sel; return render(); }
+  const a = t.dataset.act, v = t.dataset.v;
+  if (a==='seg-theme'){ S.theme = v; return render(); }
+  if (a==='seg-scene') return setScene(v);
+  if (a==='new'){ S.modal = {step:1, access:'ask'}; return render(); }
+  if (a==='edit'){ S.modal = {step:2, cat:it.cat, access:it.access, name:it.name, ref:it.ref, secret:it.secret}; return render(); }
+  if (a==='lock'){ S.scene='locked'; return render(); }
+  if (a==='bio'){ S.scene='main'; render(); return toast('已解锁'); }
+  if (a==='reveal'){ S.reveal[it.id] = !S.reveal[it.id]; return render(); }
+  if (a==='copy') return toast('已复制', '30 秒后自动清除剪贴板');
+  if (a==='copy-plain') return toast('已复制');
+  if (a==='copy-totp') return toast('已复制验证码');
+  if (a==='copy-ref') return toast(`已复制 {{${it.ref}}}`, '粘贴到提示词或命令中');
+  if (a==='open') return toast('已在浏览器打开', '', 'ext');
+  if (a==='renew'){ it.exp = Date.now() + it.ttl; render(); return toast('已用剪贴板中的新 Token 续期', '有效期重新开始计算', 'refresh'); }
+  if (a==='access'){ it.access = v; return render(); }
+  if (a==='probe'){ $('#probe').innerHTML = '<span class="text-ok">✓ 请求成功，输出中 1 处密钥已遮盖，零泄露</span>'; return; }
+  const m = S.modal;
+  if (a==='m-close' || a==='m-close-bg'){ S.modal = null; if (['new','form'].includes(S.scene)) S.scene='main'; return render(); }
+  if (a==='m-back'){ m.step = 1; m.detected = null; return render(); }
+  if (a==='pick'){ Object.assign(m, {step:2, cat:v, ref: v==='api_key'?'openai_prod':v==='token'?'github_ci':'my_secret'}); return render(); }
+  if (a==='m-access'){ m.access = v; return render(); }
+  if (a==='adv'){ m.adv = !m.adv; return render(); }
+  if (a==='add-totp'){ m.addTotp = true; return render(); }
+  if (a==='ttl'){ m.ttlIdx = +v; return render(); }
+  if (a==='m-save'){ S.modal = null; S.scene='main'; render(); return toast('已创建', '已加密保存在本机'); }
+});
+document.addEventListener('input', e => {
+  if (e.target.id==='q'){ S.q = e.target.value; const f = filtered(); if (f.length && !f.find(i=>i.id===S.sel)) S.sel = f[0].id; render(); }
+  if (e.target.id==='smart'){
+    const v = e.target.value.trim(), d = $('#detect');
+    const hit = v.startsWith('otpauth://') ? 'totp' : /^github_pat_|^ghp_/.test(v) ? 'token' : /^(sk-|ak-|rk_|AKIA)/.test(v) ? 'api_key' : null;
+    if (hit){ d.innerHTML = `<span class="text-accent-ink">识别为「${CAT[hit].label}」，正在打开…</span>`; setTimeout(()=>{ Object.assign(S.modal, {step:2, cat:hit, detected:true, secret:v.startsWith('otpauth')?'':v, name: hit==='api_key'&&v.startsWith('sk-')?'OpenAI':''}); render(); }, 450); }
+  }
+});
+document.addEventListener('submit', e => { e.preventDefault(); S.scene='main'; render(); toast('已解锁'); });
+document.addEventListener('keydown', e => {
+  if ((e.metaKey||e.ctrlKey) && e.key==='k'){ e.preventDefault(); $('#q')?.focus(); }
+  if (e.key==='Escape' && S.modal){ S.modal = null; S.scene='main'; render(); }
+});
+setInterval(() => {
+  const rem = totpRem(), C = 2*Math.PI*9;
+  document.querySelectorAll('[data-totp]').forEach(el => el.textContent = totp(el.dataset.totp));
+  document.querySelectorAll('[data-ring]').forEach(el => { el.setAttribute('stroke-dashoffset', C*(1-rem/30)); el.setAttribute('stroke', rem<=5?'var(--c-warn)':'var(--c-accent)'); });
+  document.querySelectorAll('[data-rem]').forEach(el => el.textContent = rem);
+}, 1000);
+
+const qs = new URLSearchParams(location.search);
+if (qs.get('theme')) S.theme = qs.get('theme');
+setScene(qs.get('scene') || 'main');
+</script>
+</body>
+</html>

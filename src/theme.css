@@ -1,0 +1,238 @@
+/* ==========================================================================
+   Siphon v2 · "Calm Glass" Design Tokens · Tailwind CSS v4
+   1. Surfaces are plain solid fills + 1px hairlines (no gradient wallpaper, no GlassCard panels).
+   2. Liquid Glass is strictly for interactive controls (GlassButton, GlassTabs, GlassDialog, Switch, GlassToaster).
+   3. One height per row (compact 32px / standard 40px); >= 8px gap between glass buttons.
+   4. Graphite Black (Titanium White in dark mode) is the sole accent; green/amber/red only for status.
+   ========================================================================== */
+
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --c-window: #ffffff;
+  --c-sidebar: #f5f5f7;
+  --c-list: #fbfbfc;
+  --c-group: #f4f4f6;
+  --c-field: #f0f0f3;
+  --c-hover: rgba(0, 0, 0, 0.04);
+  --c-press: rgba(0, 0, 0, 0.07);
+  --c-line: rgba(0, 0, 0, 0.075);
+  --c-line-strong: rgba(0, 0, 0, 0.13);
+
+  --c-ink: #1d1d1f;
+  --c-ink-2: #6e6e73;
+  --c-ink-3: #a1a1a6;
+
+  --c-accent: #1c1c1e;
+  --c-on-accent: #ffffff;
+  --c-accent-ink: #1c1c1e;
+  --c-accent-soft: rgba(28, 28, 30, 0.06);
+  --c-accent-line: rgba(28, 28, 30, 0.22);
+  --c-sel: rgba(28, 28, 30, 0.075);
+  --c-tile: linear-gradient(180deg, #3a3d44, #1f2126);
+  --c-tile-ink: #f2f2f4;
+
+  --c-ok: #1f9d55;
+  --c-ok-soft: rgba(31, 157, 85, 0.1);
+  --c-warn: #d97a00;
+  --c-warn-soft: rgba(240, 138, 0, 0.12);
+  --c-bad: #e0352b;
+  --c-bad-soft: rgba(224, 53, 43, 0.09);
+
+  --c-scrim: rgba(20, 20, 24, 0.22);
+  --shadow-dialog: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 24px 64px rgba(0, 0, 0, 0.18), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --shadow-pop: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 10px 30px rgba(0, 0, 0, 0.12);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --c-window: #1c1c1e;
+  --c-sidebar: #232326;
+  --c-list: #1f1f22;
+  --c-group: #262629;
+  --c-field: #2c2c30;
+  --c-hover: rgba(255, 255, 255, 0.05);
+  --c-press: rgba(255, 255, 255, 0.08);
+  --c-line: rgba(255, 255, 255, 0.075);
+  --c-line-strong: rgba(255, 255, 255, 0.13);
+
+  --c-ink: #f5f5f7;
+  --c-ink-2: #a1a1a6;
+  --c-ink-3: #6c6c70;
+
+  --c-accent: #f2f2f4;
+  --c-on-accent: #111113;
+  --c-accent-ink: #f2f2f4;
+  --c-accent-soft: rgba(255, 255, 255, 0.08);
+  --c-accent-line: rgba(255, 255, 255, 0.26);
+  --c-sel: rgba(255, 255, 255, 0.085);
+  --c-tile: linear-gradient(180deg, #3a3c42, #2a2c31);
+  --c-tile-ink: #e8e8ed;
+
+  --c-ok: #32d74b;
+  --c-ok-soft: rgba(50, 215, 75, 0.13);
+  --c-warn: #ff9f0a;
+  --c-warn-soft: rgba(255, 159, 10, 0.14);
+  --c-bad: #ff453a;
+  --c-bad-soft: rgba(255, 69, 58, 0.14);
+
+  --c-scrim: rgba(0, 0, 0, 0.45);
+  --shadow-dialog: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+@theme inline {
+  --color-window: var(--c-window);
+  --color-sidebar: var(--c-sidebar);
+  --color-list: var(--c-list);
+  --color-group: var(--c-group);
+  --color-field: var(--c-field);
+  --color-hover: var(--c-hover);
+  --color-press: var(--c-press);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-ink: var(--c-ink);
+  --color-ink-2: var(--c-ink-2);
+  --color-ink-3: var(--c-ink-3);
+  --color-accent: var(--c-accent);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-on-accent: var(--c-on-accent);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-accent-line: var(--c-accent-line);
+  --color-sel: var(--c-sel);
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-bad: var(--c-bad);
+  --color-bad-soft: var(--c-bad-soft);
+  --color-scrim: var(--c-scrim);
+  --shadow-dialog: var(--shadow-dialog);
+  --shadow-pop: var(--shadow-pop);
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  --text-xs: 11.5px;
+  --text-xs--line-height: 16px;
+  --text-sm: 12.5px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 21px;
+  --text-md: 15px;
+  --text-md--line-height: 22px;
+  --text-lg: 17px;
+  --text-lg--line-height: 24px;
+  --text-xl: 22px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 28px;
+  --text-2xl--line-height: 34px;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 24px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html,
+  body {
+    background: var(--c-window);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 21px;
+    color: var(--c-ink);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+@utility field {
+  background: var(--c-field);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color 120ms, box-shadow 120ms, border-color 120ms;
+  &:hover {
+    border-color: var(--c-line);
+  }
+  &:focus-within {
+    background: var(--c-window);
+    border-color: var(--c-accent-line);
+    box-shadow: 0 0 0 3.5px var(--c-accent-soft);
+  }
+}
+
+@utility focus-glow {
+  outline: none;
+  &:focus-visible {
+    box-shadow: 0 0 0 3.5px var(--c-accent-soft), 0 0 0 1px var(--c-accent-line);
+  }
+}
+
+@utility ref-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--c-accent-soft);
+  color: var(--c-accent-ink);
+  border: 1px solid var(--c-accent-line);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+@utility redacted {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px dashed var(--c-line-strong);
+  color: var(--c-ink-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+@utility kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--c-line-strong);
+  color: var(--c-ink-3);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@utility scroll-y {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-line-strong) transparent;
+}

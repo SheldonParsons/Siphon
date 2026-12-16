@@ -1,0 +1,21 @@
+# Build outputs
+/target
+/dist
+/node_modules
+/src-tauri/target
+/src-tauri/gen
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# Local dev vault / test artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sock
+*.siphon-vault

@@ -1,0 +1,354 @@
+/* ==========================================================================
+   Siphon Design System · Tailwind CSS v4 Tokens
+   Direction A · Graphite Pipe × Titanium (石墨管道 × 钛白单色)
+   --------------------------------------------------------------------------
+   · 入口样式表：本文件已包含 @import "tailwindcss"，直接在 main.tsx 引入即可
+   · 主题切换：<html data-theme="dark|light">（由 Tauri getCurrentWindow().theme()
+     / onThemeChanged 同步系统外观；未设置时按 light 渲染）
+   · 设计原则：无模糊、无发光；层级 = 面色阶 + 1px 发丝线 + 排版；
+     强调色是「钛白 / 石墨」本身，彩色只留给语义状态（注意力 = 颜色）
+   ========================================================================== */
+
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* --------------------------------------------------------------------------
+   1. Raw tokens（随模式切换）
+   -------------------------------------------------------------------------- */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces：0 内容区 → 1 侧栏/标题栏/卡片 → 2 输入框/分段底 → 3 按下/浮起 */
+  --sp-surface-0: #ffffff;
+  --sp-surface-1: #f6f7f8;
+  --sp-surface-2: #eeeff1;
+  --sp-surface-3: #e5e7ea;
+  --sp-hover: rgba(17, 19, 23, 0.04);
+  --sp-sel: rgba(17, 19, 23, 0.065);
+
+  /* Hairlines */
+  --sp-line: rgba(17, 19, 23, 0.08);
+  --sp-line-strong: rgba(17, 19, 23, 0.14);
+
+  /* Text */
+  --sp-fg: #16181c;
+  --sp-fg-2: #5b5f67;
+  --sp-fg-3: #8b8f97;
+  --sp-fg-4: #b6b9bf;
+
+  /* Accent = Graphite（浅色模式下钛白反转为石墨） */
+  --sp-accent: #16181c;
+  --sp-accent-fg: #ffffff;
+  --sp-accent-soft: rgba(17, 19, 23, 0.05);
+  --sp-accent-line: rgba(17, 19, 23, 0.18);
+  --sp-ring: rgba(17, 19, 23, 0.6);
+
+  /* Lifecycle */
+  --sp-long: #5c6675;
+  --sp-long-soft: rgba(92, 102, 117, 0.1);
+  --sp-long-line: rgba(92, 102, 117, 0.26);
+  --sp-mid: #3b6bc4;
+  --sp-mid-soft: rgba(59, 107, 196, 0.09);
+  --sp-mid-line: rgba(59, 107, 196, 0.26);
+  --sp-short: #a56a00;
+  --sp-short-soft: rgba(214, 145, 20, 0.12);
+  --sp-short-line: rgba(165, 106, 0, 0.3);
+
+  /* Status */
+  --sp-warn: #a56a00;
+  --sp-warn-soft: rgba(214, 145, 20, 0.12);
+  --sp-warn-line: rgba(165, 106, 0, 0.3);
+  --sp-danger: #d0362e;
+  --sp-danger-soft: rgba(208, 54, 46, 0.08);
+  --sp-danger-line: rgba(208, 54, 46, 0.28);
+  --sp-ok: #2e8a57;
+  --sp-ok-soft: rgba(46, 138, 87, 0.09);
+
+  /* Elevation（仅用于浮层；窗口阴影交给 OS） */
+  --sp-shadow-pop: 0 0 0 1px rgba(17, 19, 23, 0.06), 0 8px 24px rgba(17, 19, 23, 0.1);
+  --sp-shadow-dialog: 0 0 0 1px rgba(17, 19, 23, 0.08), 0 16px 40px rgba(17, 19, 23, 0.16);
+  --sp-shadow-window: 0 0 0 1px rgba(17, 19, 23, 0.05), 0 18px 48px rgba(17, 19, 23, 0.14);
+  --sp-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --sp-surface-0: #0e0f11;
+  --sp-surface-1: #141518;
+  --sp-surface-2: #1b1c20;
+  --sp-surface-3: #24262b;
+  --sp-hover: rgba(255, 255, 255, 0.035);
+  --sp-sel: rgba(255, 255, 255, 0.065);
+
+  --sp-line: rgba(255, 255, 255, 0.07);
+  --sp-line-strong: rgba(255, 255, 255, 0.12);
+
+  --sp-fg: #edeef0;
+  --sp-fg-2: #a1a4ab;
+  --sp-fg-3: #6b6f78;
+  --sp-fg-4: #45484f;
+
+  /* Accent = Titanium */
+  --sp-accent: #f2f3f5;
+  --sp-accent-fg: #0e0f11;
+  --sp-accent-soft: rgba(255, 255, 255, 0.06);
+  --sp-accent-line: rgba(255, 255, 255, 0.2);
+  --sp-ring: rgba(255, 255, 255, 0.62);
+
+  --sp-long: #9ba4b3;
+  --sp-long-soft: rgba(155, 164, 179, 0.1);
+  --sp-long-line: rgba(155, 164, 179, 0.26);
+  --sp-mid: #8aaceb;
+  --sp-mid-soft: rgba(138, 172, 235, 0.1);
+  --sp-mid-line: rgba(138, 172, 235, 0.28);
+  --sp-short: #ebb04b;
+  --sp-short-soft: rgba(235, 176, 75, 0.11);
+  --sp-short-line: rgba(235, 176, 75, 0.3);
+
+  --sp-warn: #ebb04b;
+  --sp-warn-soft: rgba(235, 176, 75, 0.11);
+  --sp-warn-line: rgba(235, 176, 75, 0.3);
+  --sp-danger: #f2564d;
+  --sp-danger-soft: rgba(242, 86, 77, 0.1);
+  --sp-danger-line: rgba(242, 86, 77, 0.32);
+  --sp-ok: #7cc79d;
+  --sp-ok-soft: rgba(124, 199, 157, 0.1);
+
+  --sp-shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 10px 28px rgba(0, 0, 0, 0.5);
+  --sp-shadow-dialog: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 20px 48px rgba(0, 0, 0, 0.6);
+  --sp-shadow-window: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 24px 60px rgba(0, 0, 0, 0.55);
+  --sp-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* --------------------------------------------------------------------------
+   2. 映射为 Tailwind 工具类：bg-surface-1 / text-fg-2 / border-line / bg-warn-soft …
+   -------------------------------------------------------------------------- */
+@theme inline {
+  --color-surface-0: var(--sp-surface-0);
+  --color-surface-1: var(--sp-surface-1);
+  --color-surface-2: var(--sp-surface-2);
+  --color-surface-3: var(--sp-surface-3);
+  --color-hover: var(--sp-hover);
+  --color-sel: var(--sp-sel);
+
+  --color-line: var(--sp-line);
+  --color-line-strong: var(--sp-line-strong);
+
+  --color-fg: var(--sp-fg);
+  --color-fg-2: var(--sp-fg-2);
+  --color-fg-3: var(--sp-fg-3);
+  --color-fg-4: var(--sp-fg-4);
+
+  --color-accent: var(--sp-accent);
+  --color-accent-fg: var(--sp-accent-fg);
+  --color-accent-soft: var(--sp-accent-soft);
+  --color-accent-line: var(--sp-accent-line);
+  --color-ring: var(--sp-ring);
+
+  /* 生命周期标签 */
+  --color-long: var(--sp-long);
+  --color-long-soft: var(--sp-long-soft);
+  --color-long-line: var(--sp-long-line);
+  --color-mid: var(--sp-mid);
+  --color-mid-soft: var(--sp-mid-soft);
+  --color-mid-line: var(--sp-mid-line);
+  --color-short: var(--sp-short);
+  --color-short-soft: var(--sp-short-soft);
+  --color-short-line: var(--sp-short-line);
+
+  /* 短期 Token 倒计时 */
+  --color-ttl-ok: var(--sp-fg-3);
+  --color-ttl-soon: var(--sp-warn);
+  --color-ttl-expired: var(--sp-danger);
+
+  /* AI 注入策略 */
+  --color-silent: var(--sp-accent);
+  --color-confirm: var(--sp-warn);
+  --color-deny: var(--sp-danger);
+
+  /* 通用状态 */
+  --color-warn: var(--sp-warn);
+  --color-warn-soft: var(--sp-warn-soft);
+  --color-warn-line: var(--sp-warn-line);
+  --color-danger: var(--sp-danger);
+  --color-danger-soft: var(--sp-danger-soft);
+  --color-danger-line: var(--sp-danger-line);
+  --color-ok: var(--sp-ok);
+  --color-ok-soft: var(--sp-ok-soft);
+
+  --shadow-pop: var(--sp-shadow-pop);
+  --shadow-dialog: var(--sp-shadow-dialog);
+  --shadow-window: var(--sp-shadow-window);
+  --shadow-inset-top: var(--sp-inset-top);
+}
+
+/* --------------------------------------------------------------------------
+   3. 排版 / 圆角 / 动效（与模式无关）
+   -------------------------------------------------------------------------- */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* 桌面密度字号：13px 为正文基准 */
+  --text-2xs: 10px;
+  --text-2xs--line-height: 14px;
+  --text-xs: 11px;
+  --text-xs--line-height: 16px;
+  --text-sm: 12px;
+  --text-sm--line-height: 18px;
+  --text-base: 13px;
+  --text-base--line-height: 20px;
+  --text-md: 15px;
+  --text-md--line-height: 22px;
+  --text-lg: 20px;
+  --text-lg--line-height: 28px;
+  --text-code: 13px;
+  --text-code--line-height: 20px;
+  --text-otp: 22px;
+  --text-otp--line-height: 28px;
+  --text-otp--letter-spacing: 0.12em;
+
+  /* 圆角：控件 6 / 卡片 8 / 面板 10 / 窗口与浮窗 12 */
+  --radius-xs: 4px;
+  --radius-sm: 5px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
+
+  /* 间距沿用 4px 栅格（Tailwind 默认 --spacing: 0.25rem） */
+
+  --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* --------------------------------------------------------------------------
+   4. Base
+   -------------------------------------------------------------------------- */
+@layer base {
+  html,
+  body {
+    background: var(--sp-surface-0);
+    color: var(--sp-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: var(--sp-sel);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   5. Siphon 专属组件工具类
+   -------------------------------------------------------------------------- */
+
+/* 键盘焦点环：2px 实线 + 2px 间隙，仅 :focus-visible 出现 */
+@utility focus-ring {
+  outline: none;
+  &:focus-visible {
+    outline: 2px solid var(--sp-ring);
+    outline-offset: 2px;
+  }
+}
+/* 内嵌型焦点环（列表行 / 输入框内部，避免溢出裁切） */
+@utility focus-ring-inset {
+  outline: none;
+  &:focus-visible {
+    box-shadow: inset 0 0 0 1.5px var(--sp-ring);
+  }
+}
+
+/* 句柄胶囊 {{openai_key}} */
+@utility handle-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--sp-accent-line);
+  background: var(--sp-accent-soft);
+  color: var(--sp-fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  & .brace {
+    color: var(--sp-fg-3);
+  }
+}
+
+/* 脱敏标记 [REDACTED]：斜纹 + 虚线 = 「已拦截、不可用」 */
+@utility redacted-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px dashed var(--sp-line-strong);
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--sp-line) 4px 5px);
+  color: var(--sp-fg-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* 快捷键提示 */
+@utility kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--sp-line-strong);
+  border-bottom-width: 1.5px;
+  background: var(--sp-surface-0);
+  color: var(--sp-fg-3);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+/* 遮罩 / 验证码数字 */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 统一微动效：只动颜色 / 透明度 / 位移，120ms */
+@utility transition-snap {
+  transition-property: color, background-color, border-color, opacity, box-shadow, transform;
+  transition-duration: 120ms;
+  transition-timing-function: var(--ease-snap);
+}
+
+/* 细滚动条 */
+@utility scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sp-line-strong) transparent;
+  &::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  &::-webkit-scrollbar-thumb {
+    background: var(--sp-line-strong);
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Siphon · Logo Sheet</title>
+<style>
+body{margin:0;padding:40px;width:1120px;font:13px -apple-system,"PingFang SC",sans-serif;background:#E7E7EA;color:#6E6E73}
+h3{font:600 11px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:#8E8E93;margin:34px 0 12px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{border-radius:18px;padding:36px;display:flex;align-items:center;justify-content:center;min-height:120px}
+.l{background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.1)}.d{background:#1C1C1E;box-shadow:0 0 0 .5px rgba(0,0,0,.4)}
+.bar{height:52px;border-radius:12px 12px 0 0;display:flex;align-items:center;gap:16px;padding:0 18px;border-bottom:1px solid}
+.bar.l{background:#F5F5F7;border-color:rgba(0,0,0,.075)}.bar.d{background:#232326;border-color:rgba(255,255,255,.075)}
+.dots{display:flex;gap:8px}.dots i{width:12px;height:12px;border-radius:50%;display:block}
+.search{margin-left:60px;height:32px;width:200px;border-radius:10px}
+.sizes{display:flex;align-items:flex-end;gap:28px}
+.sizes div{display:flex;flex-direction:column;gap:8px;align-items:flex-start;font:10px ui-monospace,monospace;color:#8E8E93}
+.spec{position:relative;display:inline-block;padding:18px;outline:1px dashed rgba(10,122,255,.5)}
+.note{font-size:12px;line-height:1.7;margin-top:10px}
+</style></head><body>
+<h3>01 · 纯字母 Wordmark · 单线圆头，S 与 App 图标同一几何，i 的圆点 = 管道里的那一滴</h3>
+<div class="row">
+  <div class="card l"><img src="siphon-wordmark-light.svg" height="64"></div>
+  <div class="card d"><img src="siphon-wordmark-dark.svg" height="64"></div>
+</div>
+<h3>02 · 字母 + 图标 Lockup · 小尺寸实心 S 图块 + Wordmark</h3>
+<div class="row">
+  <div class="card l"><img src="siphon-lockup-light.svg" height="56"></div>
+  <div class="card d"><img src="siphon-lockup-dark.svg" height="56"></div>
+</div>
+<h3>03 · 放在窗口左上角（实际尺寸 · Lockup 高 24px / Wordmark 高 18px）</h3>
+<div class="row">
+  <div><div class="bar l"><span class="dots"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></span><img src="siphon-lockup-light.svg" height="24" style="margin-left:6px"><span class="search" style="background:#EFEFF2"></span></div>
+       <div class="bar l" style="border-radius:0 0 12px 12px;margin-top:10px"><span class="dots"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></span><img src="siphon-wordmark-light.svg" height="18" style="margin-left:6px"><span class="search" style="background:#EFEFF2"></span></div></div>
+  <div><div class="bar d"><span class="dots"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></span><img src="siphon-lockup-dark.svg" height="24" style="margin-left:6px"><span class="search" style="background:#2C2C30"></span></div>
+       <div class="bar d" style="border-radius:0 0 12px 12px;margin-top:10px"><span class="dots"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></span><img src="siphon-wordmark-dark.svg" height="18" style="margin-left:6px"><span class="search" style="background:#2C2C30"></span></div></div>
+</div>
+<h3>04 · 尺寸阶梯与安全区</h3>
+<div class="row">
+  <div class="card l" style="justify-content:flex-start;gap:40px">
+    <div class="sizes"><div><img src="siphon-lockup-light.svg" height="40">40</div><div><img src="siphon-lockup-light.svg" height="24">24 · 工具栏</div><div><img src="siphon-lockup-light.svg" height="20">20 · 最小</div></div></div>
+  <div class="card l" style="justify-content:flex-start;gap:40px">
+    <span class="spec"><img src="siphon-lockup-light.svg" height="40" style="display:block"></span>
+    <div class="note">安全区 = 图块高度的 ¼（四周）<br>Lockup 最小高度 20px，Wordmark 最小 14px<br>文字色跟随主题：<code>#1D1D1F</code> / <code>#F5F5F7</code></div></div>
+</div>
+</body></html>
