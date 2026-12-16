@@ -88,9 +88,9 @@ def terminal(lang, mode):
 
 def flow(lang, mode):
     t, c = THEME[mode], COPY[lang]
-    W, H = 880, 262
+    W, H = 880, 272
     A, B, C = (16, 222), (312, 578), (668, 864)
-    top, bot = 44, 214
+    top, bot = 44, 226
     def box(x1, x2, fill, stroke):
         return f'<rect x="{x1}" y="{top}" width="{x2-x1}" height="{bot-top}" rx="14" fill="{fill}" stroke="{stroke}"/>'
     def tx(x, y, s, size=13, col=None, weight=400, anchor='start', mono=False):

@@ -1,125 +1,86 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/brand/siphon-lockup-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="design/brand/siphon-lockup-light.svg" />
-  <img alt="Siphon" src="design/brand/siphon-lockup-light.svg" height="44" />
+  <source media="(prefers-color-scheme: dark)" srcset="design/brand/siphon-lockup-dark.svg">
+  <img alt="Siphon" src="design/brand/siphon-lockup-light.svg" height="40">
 </picture>
 
-### 本地加密敏感信息管家 & 面向 AI Agent 的零明文安全管道
+<h3>AI 只拿到引用名，永远拿不到密钥。</h3>
 
-把 API Key、账号密码、临时 Token 与两步验证码加密保存在本机——让 **Claude Code**、**Cursor**、**Antigravity**、**Codex** 顺畅调用你的凭据，同时**永远接触不到明文**。
+Siphon 把 API Key、账号密码、临时 Token 和两步验证码加密保存在你的电脑上，<br>
+让 Claude Code、Cursor、Codex、Antigravity 在看不到明文的前提下使用它们。
 
 [English](README.md) · **简体中文**
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1c1c1e?style=flat-square)](#安装与源码构建)
-[![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-1c1c1e?style=flat-square)](#工作原理)
-[![CLI Size](https://img.shields.io/badge/CLI%20体积-~410%20KB-1c1c1e?style=flat-square)](#体积与内存占用)
-[![License](https://img.shields.io/badge/license-MIT-1c1c1e?style=flat-square)](#开源协议)
+[![macOS · Windows](https://img.shields.io/badge/macOS%20·%20Windows-1c1c1e?style=flat-square)](#快速开始)
+[![Rust + Tauri v2](https://img.shields.io/badge/Rust%20+%20Tauri%20v2-1c1c1e?style=flat-square)](#从源码构建)
+[![MCP server](https://img.shields.io/badge/MCP%20server-1c1c1e?style=flat-square)](#3-接入-ai-助手)
+[![MIT license](https://img.shields.io/badge/MIT%20license-1c1c1e?style=flat-square)](LICENSE)
 
-<br />
+<br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png" />
-  <img alt="Siphon 桌面端界面" src="docs/screenshots/main-light.png" width="880" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/terminal-zh-dark.svg">
+  <img alt="不用 Siphon 时，curl -v 会把 API Key 打印回 AI 的上下文；使用 Siphon 后，AI 只写 {{openai_7k4p2m}}，回显的请求头变成 [REDACTED:openai_7k4p2m]。" src="docs/readme/terminal-zh-light.svg" width="880">
 </picture>
 
 </div>
 
----
+## 它是怎么工作的
 
-## 为什么做 Siphon？
+1. **保存**：在桌面端存入一条凭据，它会得到一个引用名，例如 `{{openai_7k4p2m}}`。
+2. **引用**：原本要把密钥贴给 AI 的地方，改写成引用名，无论是命令、脚本参数还是环境变量。
+3. **执行**：通过 `siphon run` 或 MCP 工具运行命令。Siphon 守护进程会：
+   - 校验这条凭据的策略
+   - 在内存中解密
+   - 不经过 shell，直接启动进程
+   - 实时扫描它的 `stdout` 和 `stderr`
 
-日常和 AI 编程助手协作时，经常会遇到一个两难问题：
-- 想让 AI 帮你调接口、跑测试脚本、查数据库或拉 CI 构建产物，就需要给它真实凭据；
-- 直接把 API Key、Cookie 或密码贴进对话框，明文会直接进入提示词、日志和模型上下文；就算通过环境变量传入，一次 `curl -v` 或报错日志回显，照样会把密钥倒灌回 AI 上下文。
+   输出里只要出现这个密钥，就会在回到 AI 之前被替换成 `[REDACTED:<引用名>]`。原文、Base64、Hex、URL 编码、JSON 转义和 HTTP Basic 认证几种形式都能识别；即使密钥被切在两个数据块之间，也能完整识别。
 
-**Siphon 用一个轻量的本地工具同时解决这两件事：**
-1. **顺手的个人敏感信息管家**：常驻 macOS 顶部菜单栏 / Windows 系统托盘（不进 Dock 和任务栏），按下 `Cmd+Shift+K` / `Ctrl+Shift+K` 在 `<16ms` 内秒出，统一管理 API Key、账号密码、带倒计时的临时 Token、离线两步验证码（TOTP）、服务器与设备以及 `.env` 环境变量组。
-2. **双向零明文 AI 安全管道**：AI 只能看到非敏感元数据与引用名（例如 `{{openai_7k4p2m}}`、`{{aws_r4t9y2.totp}}`）。真正执行命令时，Siphon 在本机守护进程内解密并注入子进程（不经 Shell 拼接），同时**流式扫描子进程的 `stdout`/`stderr`**，将任何意外回显的明文及常见编码变体实时替换为 `[REDACTED:<handle>]`。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/flow-zh-dark.svg">
+    <img alt="AI Agent 通过本地 IPC 把引用名交给 Siphon 守护进程；守护进程校验策略、在内存中解密、不经 shell 启动命令，并在返回前对输出脱敏。" src="docs/readme/flow-zh-light.svg" width="880">
+  </picture>
+</p>
 
----
+## 快速开始
 
-## 工作原理
+### 1. 安装桌面端
 
-```mermaid
-flowchart LR
-    Agent["AI 助手<br/>(Claude Code / Cursor / Codex)"]
-    CLI["siphon CLI / MCP<br/>(零明文)"]
-    Daemon["Siphon 本地守护进程<br/>(Rust · AES-256-GCM 保险库)"]
-    Sub["目标子进程<br/>(注入环境变量/参数)"]
+从 [Releases](https://github.com/SheldonParsons/Siphon/releases/latest) 下载最新版本：
 
-    Agent -- "1. 查询元数据 / 传入 {{引用名}}" --> CLI
-    CLI -- "2. 本地 IPC (0600 Socket / 用户独占 Pipe)<br/>仅传引用名，绝不传明文" --> Daemon
-    Daemon -- "3. 策略 + TOFU 域名校验<br/>内存解密并直启子进程" --> Sub
-    Sub -- "4. stdout / stderr 实时流" --> Daemon
-    Daemon -- "5. 滑窗多变体反向遮盖<br/>替换为 [REDACTED:handle]" --> CLI
-    CLI -- "6. 返回已遮盖的安全输出" --> Agent
+| 平台 | 文件 |
+|---|---|
+| macOS（Apple 芯片） | `Siphon_<版本号>_aarch64.dmg` |
+| macOS（Intel） | `Siphon_<版本号>_x64.dmg` |
+| Windows 10/11 | `Siphon_<版本号>_x64-setup.exe` |
+
+也可以[从源码构建](#从源码构建)。
+
+设置主密码后，就可以添加第一条凭据：直接粘贴密钥、`otpauth://` 链接或二维码截图，Siphon 会自动识别类型。应用常驻在 macOS 菜单栏或 Windows 系统托盘，按 `⌘⇧K` / `Ctrl+Shift+K` 呼出或收起窗口。
+
+### 2. 把 CLI 加入 `PATH`
+
+桌面端已内置 `siphon` 命令行工具，可以在应用内「连接 AI 助手」页一键点击「安装 CLI 到 PATH」（macOS 会软链到 `/usr/local/bin/siphon` 或 `~/.local/bin/siphon`，Windows 会安装到 `%LOCALAPPDATA%\Siphon\bin\siphon.exe`）。也可以从同一个 Release 页面下载独立 CLI 压缩包（`siphon-aarch64-apple-darwin.tar.gz`、`siphon-x86_64-apple-darwin.tar.gz`、`siphon-x86_64-pc-windows-msvc.zip`）：
+
+```bash
+tar -xzf siphon-aarch64-apple-darwin.tar.gz
+sudo mv siphon /usr/local/bin/        # 任意 PATH 目录都可以
+siphon status
+# daemon: running | vault: unlocked | items: 6 (ai_visible: 4) | idle_lock: disabled
 ```
 
----
+CLI 自己从不解密任何东西。它通过本地 socket（macOS）或命名管道（Windows）把请求转给正在运行的桌面端，所以桌面端需要保持运行并处于解锁状态。
 
-## 核心特性
+### 3. 接入 AI 助手
 
-### 1. 面向 AI 助手的零明文管道（MCP + CLI）
-- **双入口共享核心**：原生支持 stdio **MCP Server**（`siphon mcp`）与独立 **CLI 命令行**（`siphon list`、`siphon run`、`siphon status`）。
-- **一键复制协作 Prompt**：内置「连接 AI 助手」页，一键复制包含 MCP 配置、CLI 用法、安全约束与当前可用引用名清单（不含明文）的完整说明，直接发给 Claude Code / Cursor / Antigravity / Codex 即可开箱即用。
-- **流式多变体反向遮盖**：基于 `Aho-Corasick` 滑动窗口状态机，即便敏感值被跨 chunk 截断也能完整捕获，覆盖：
-  - 原始明文
-  - Base64（标准、无填充、URL-safe，以及 `echo "$KEY" | base64` 带末尾换行变体）
-  - 大小写 Hex、URL 编码、JSON 转义、HTTP Basic Auth（`base64(user:pass)`）
-- **给 AI 看的用途说明**：支持为每条凭据单独填写「给 AI 看的说明（`ai_description`）」，写明适用环境、模型端点或禁止事项（与仅自己可见的私人「备注」严格分离）。
+最省事的方式：打开应用里的「连接 AI 助手」页，一键复制一段现成的说明发给 AI。说明里包含 MCP 配置、CLI 用法和你当前可用的引用名清单，不含任何明文。也可以手动配置：
 
-### 2. 首次访问域名学习（TOFU）与精细权限
-- **三态清晰权限**：每条凭据可设为「不允许（对 AI 完全隐身）」「每次询问我」或「自动允许」。
-- **免手填白名单（TOFU）**：选择「自动允许」时无需提前手填网站列表。首次访问某个新网站时，Siphon 会弹出一次轻量浮窗；点击「信任该网站并以后静默放行」后自动持久化记住，后续访问相同网站**零打扰静默放行**，而发往任何未信任第三方域名的请求会被直接拦截。
-- **防误放行审批浮窗**：弹窗采用 `focused(false)` 不抢占当前应用焦点，且禁用 `Enter` 快捷键放行（仅 `Esc` 立即拒绝，放行必须主动点击按钮）。
-
-<div align="center">
-  <table>
-    <tr>
-      <td align="center" width="54%">
-        <img src="docs/screenshots/create-item.png" alt="智能粘贴与两步新建弹窗" />
-        <br />
-        <sub><b>智能粘贴与按类型新建</b> — 自动识别 <code>sk-</code>、<code>github_pat_</code>、<code>otpauth://</code>、二维码截图与 <code>.env</code></sub>
-      </td>
-      <td align="center" width="46%">
-        <img src="docs/screenshots/approval-popup.png" alt="首次访问网站确认浮窗" />
-        <br />
-        <sub><b>TOFU 首次域名信任确认</b> — 信任一次后永久静默，拦截异常外发域名</sub>
-      </td>
-    </tr>
-  </table>
-</div>
-
-### 3. 日常个人凭据管理体验
-- **隐身托盘 + 秒出低内存**：macOS Accessory 模式（不进 Dock）、Windows 系统托盘（不进任务栏）。收起时热隐藏保证 5 分钟内 `<16ms` 秒出，闲置超过 5 分钟自动销毁 WebView 释放内存回纯 Rust 托盘态。
-- **纯 Rust 离线两步验证（RFC 6238 TOTP）**：支持拖拽、选图或 `⌘V` 粘贴二维码截图离线解码、`otpauth://` 链接与手动 Base32 密钥；支持 SHA-1/256/512、6/8 位、30/60 秒周期，并支持 AI 通过 `{{handle.totp}}` 动态计算注入。
-- **临时 Token 有效期管理**：实时倒计时、临期提醒、一键从剪贴板粘贴覆写续期。
-- **`.env` 与日常快捷复制**：支持批量导入 `.env` 文件（自动识别敏感字段）、一键复制为 `.env`，以及账号密码一键按 `名称：\n账号\n密码` 格式复制。
-- **原生生物识别与无感更新**：支持 macOS Touch ID（`LocalAuthentication`）与 Windows Hello（`UserConsentVerifier`），并内置带签名校验的应用内更新（Windows 采用 NSIS 静默覆盖模式，无需重走安装向导）。
-
----
-
-## 安全架构一览
-
-| 防护层 | 实现机制 |
-|---|---|
-| **静态加密存储** | SQLite（`0700` 目录 + `0600` 权限覆盖 `vault.db` / `-wal` / `-shm`），采用 **Argon2id**（32 MiB, t=3, p=1）+ **AES-256-GCM** 信封加密。 |
-| **策略列防篡改** | `category`、`lifecycle`、`expires_at`、`ai_visible`、`ai_policy` 全部封装入密文信封，并绑定进元数据与密钥密文的 AES-GCM AAD；直接修改 SQLite 策略列会在解密时立即报错拒载。 |
-| **零明文本地 IPC** | macOS/Linux 采用 `0600` Unix Socket（校验 `getpeereid` 并通过内核读取对端 PID 与进程名写入审计日志）；Windows 采用当前用户独占 DACL（`D:P(A;;GA;;;OW)`）Named Pipe。协议层无任何读取明文的 RPC。 |
-| **子进程执行加固** | 直接 `Command::new` 拉起（无 Shell 注入），对 `curl` 自动前置 `-q` 忽略 `~/.curlrc`，清洗 `DYLD_*`/`LD_*`/`PYTHONSTARTUP`/`NODE_OPTIONS`/`CURL_HOME` 并阻断显式 `-e PATH` 覆盖，按校验通过的 canonical 路径启动，阻断反斜杠 URL 权威段伪造。 |
-| **桌面端最小暴露** | 严格生产 CSP（`default-src 'none'; connect-src 'none'`），`main` 与 `approval` 窗口权限完全隔离，详情页默认仅下发掩码（复制在 Rust 侧直写剪贴板，明文不经 JS），UI 显隐/复制/编辑全量入审计日志。 |
-| **剪贴板防护** | 复制敏感字段自动写入 macOS `ConcealedType` / `TransientType` 与 Windows `ExcludeClipboardContentFromMonitorProcessing`（不进 `Win+V` 与云剪贴板），支持按需开启哈希校验自动清空。 |
-
----
-
-## 快速接入 AI 助手
-
-### 1. 通过 MCP 接入（推荐）
-
-在 **Claude Code**（`~/.claude.json`）、**Cursor**（`.cursor/mcp.json`）或 **Antigravity** 中添加：
+<table>
+<tr><td><b>Claude Code</b> · <b>Cursor</b> · <b>Antigravity</b></td><td><b>Codex CLI</b></td></tr>
+<tr><td>
 
 ```json
 {
@@ -132,91 +93,150 @@ flowchart LR
 }
 ```
 
-**Codex CLI**（`~/.codex/config.toml`）：
+</td><td>
 
 ```toml
+# ~/.codex/config.toml
 [mcp_servers.siphon]
 command = "siphon"
 args = ["mcp"]
 ```
 
-### 2. 通过 CLI 直接调用
+</td></tr>
+</table>
+
+JSON 配置的位置：Claude Code 写在 `~/.claude.json`，Cursor 写在 `.cursor/mcp.json`，Antigravity 写在它的 MCP 设置里。如果 AI 助手的环境里找不到 `siphon`，把 `command` 改成可执行文件的绝对路径即可。
+
+MCP Server 提供两个工具：
+
+| 工具 | AI 能拿到什么 |
+|---|---|
+| `list_credentials` | 引用名、类型、可用字段、是否过期、允许的域名，以及你写给 AI 的说明。不含任何密钥。 |
+| `run_with_credentials` | 执行 `command` + `args`（可选 `env`、`cwd`），解析其中的 `{{引用名}}`，返回脱敏后的输出。 |
+
+### 4. 试一下
 
 ```bash
-# 查看守护进程与保险库状态
-siphon status
+siphon list
+# HANDLE                 CATEGORY   POLICY    STATUS    DESCRIPTION
+# {{openai_7k4p2m}}      api_key    silent    active    OpenAI · Production
 
-# 查询允许 AI 使用的凭据元数据（零明文）
-siphon list --json
-
-# 优先通过环境变量注入并自动脱敏输出
-siphon run -e OPENAI_API_KEY={{openai_7k4p2m}} -- \
-  curl -s https://api.openai.com/v1/models \
-  -H "Authorization: Bearer $OPENAI_API_KEY"
-
-# 同时注入多个字段（用户名、密码或实时 TOTP 动态码）
-siphon run -e DB_USER={{prod_db.username}} -e DB_PASS={{prod_db.password}} -- \
-  psql -h db.internal -c "SELECT 1"
+siphon run -- curl -s https://api.openai.com/v1/models \
+  -H "Authorization: Bearer {{openai_7k4p2m}}"
 ```
 
----
+## 桌面端
 
-## 体积与内存占用
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/main-dark.svg">
+    <img alt="Siphon 主窗口：条目列表、凭据字段与 AI 使用权限" src="docs/readme/main-light.svg" width="880">
+  </picture>
+</p>
 
-通过 `opt-level = "z"`、`lto = "fat"`、`strip = "symbols"` 与纯 Rust 托盘态设计保持轻量：
+<table>
+<tr>
+<td width="56%" valign="top"><img alt="新建条目：智能粘贴与六种类型" src="docs/readme/create-item.svg"></td>
+<td width="44%" valign="top"><img alt="首次访问新网站时的确认浮窗" src="docs/readme/approval-popup.svg"></td>
+</tr>
+<tr>
+<td><sub><b>智能粘贴</b>：识别 <code>sk-</code>、<code>github_pat_</code>、<code>otpauth://</code>、二维码截图和 <code>.env</code> 文件，只显示该类型需要填的字段。</sub></td>
+<td><sub><b>首次访问确认</b>：浮窗不抢焦点，<code>Esc</code> 直接拒绝，放行必须用鼠标点击。</sub></td>
+</tr>
+</table>
 
-- **独立 `siphon` CLI + MCP 二进制**：约 `410 KB`（Release）
-- **桌面端安装包**：约 `5–10 MB`
-- **后台闲置常驻内存**（WebView 自动回收后）：约 `10–25 MB`
+**日常使用**
 
----
+- **六种条目**：API Key、账号密码、临时 Token、两步验证码、服务器与设备、任意的「名称 = 值」。
+- **离线两步验证（RFC 6238）**：支持 SHA-1/256/512、6 或 8 位、30 秒或 60 秒周期。可以从二维码截图、`otpauth://` 链接或 Base32 密钥导入；AI 可以用 `{{引用名.totp}}` 取当前验证码。
+- **临时 Token 有效期**：倒计时、临期提醒，从剪贴板粘贴即可续期。过期的 Token 不会再交给 AI 使用。
+- **`.env` 互通**：导入 `.env` 文件，也能把一组键值一键复制回 `.env` 格式。
+- **解锁、备份与更新**：支持 Touch ID（macOS）/ Windows Hello 解锁，用备份密码加密的导出和导入，以及带签名校验的应用内更新。
+- **写给 AI 的说明**：每条凭据都可以附一句 AI 看得到的说明，比如「仅限测试环境」「只读权限」。私人备注永远不会给 AI。
 
-## 安装与源码构建
+## 访问控制
 
-### 环境要求
-- Rust `1.88+`（`cargo`）
-- [Bun](https://bun.sh/) `1.2+`（或 Node.js `20+`）
-- macOS 13+ 或 Windows 10/11
+每条凭据可以设置三种 AI 使用权限：
 
-### 本地开发
+| 权限 | AI 引用这条凭据时会发生什么 |
+|---|---|
+| **不允许** | 对 AI 来说这个引用名不存在，既列不出来，也用不了。 |
+| **每次询问我** | 先弹出一个小浮窗征求你的同意。可以选仅允许这一次、10 分钟内都允许，或以后都允许；60 秒内不处理会自动拒绝。 |
+| **自动允许** | 不打扰你，直接执行。命令第一次访问这条凭据没用过的域名时，会询问一次（首次使用即信任，TOFU）。信任过的域名会记在这条凭据上，之后发往其他域名的请求一律拦截。 |
 
-```bash
-git clone https://github.com/SheldonParsons/Siphon.git
-cd Siphon
-bun install
+以下情况一定会弹窗确认，并且不能使用「10 分钟内都允许」：命令里显式设置了代理或继承了远程 `HTTP(S)_PROXY`；或者凭据设置了允许的域名，但命令里找不到目标域名。用反斜杠藏起真实主机的 URL（如 `https://evil.com\@api.openai.com`）会被直接拒绝。
 
-# 运行完整单元测试、安全回归与端到端测试
-cargo test --workspace
+## 安全设计
 
-# 启动桌面端开发模式
-bun run tauri dev
-```
+| 层面 | 实现 |
+|---|---|
+| **静态存储** | SQLite 保险库，Argon2id 派生密钥（32 MiB, t=3, p=1），AES-256-GCM 信封加密。`vault.db`、`-wal`、`-shm` 权限为 `0600`，所在目录为 `0700`。 |
+| **防篡改** | 每条凭据的策略字段（`category`、`lifecycle`、`expires_at`、`ai_visible`、`ai_policy`）都绑定在密文的 AES-GCM 附加数据（AAD）里。直接在 SQLite 里改这些列，这条凭据就无法解密。 |
+| **进程间通信** | macOS / Linux 用权限为 `0600` 的 Unix socket，并校验对端 UID；Windows 用仅属主可访问的命名管道（DACL）。任何 IPC 接口都不返回明文。 |
+| **执行** | 不经过 shell。执行前把可执行文件解析成规范路径，并剥离加载器和运行时劫持变量（`DYLD_*`、`LD_*`、`NODE_OPTIONS`、`PYTHONSTARTUP`、`CURL_HOME` 等）。`-e PATH=…` 也无法改变可执行文件的查找结果。调用 `curl` 时总会加上 `-q`，忽略 `~/.curlrc`。 |
+| **桌面界面** | 严格的 CSP（`default-src 'none'; connect-src 'none'`）。密钥默认遮罩，复制在 Rust 侧完成、不经过 WebView；每一次查看、复制、编辑都会写入审计日志。 |
+| **剪贴板** | 复制密钥时，macOS 上标记为 Concealed / Transient；Windows 上不进入剪贴板历史和云剪贴板。自动清空是可选项，并且只在剪贴板内容仍是这次复制的值时才清空。 |
 
-### 构建发布包
+<details>
+<summary><b>需要了解的边界</b></summary>
 
-```bash
-# 构建独立 CLI（target/release/siphon）
-cargo build --release -p siphon-cli
+<br>
 
-# 构建桌面端安装包（macOS .dmg / Windows NSIS .exe）
-bun run tauri build
-```
+- 脱敏只覆盖进程的 `stdout` 和 `stderr`。如果程序把密钥写进文件，或发往一个允许的主机，输出扫描是看不到的。
+- 解释器和 shell（`python`、`node`、`sh`、`env`、`base64` 等）可以用任意方式变换密钥，没有扫描器能全部预测。可以在设置里打开「高风险命令强制确认」（默认关闭）。打开后，以下情况运行前一律弹窗确认：
+  - 这类解释器和 shell
+  - `curl` / `wget` 的 `-o`、`--proxy`、`--resolve` 等参数
+  - 系统目录以外的可执行文件
+- 写在命令参数里的引用名，在命令运行期间会出现在进程列表（`ps`）里。如果工具本身支持从环境变量读取凭据（如 `PGPASSWORD`、各类 SDK 的 Key），优先用 `-e 变量={{引用名}}`。由于不经过 shell，参数里的 `$VAR` 不会被展开。
+- Siphon 解决的是「密钥不进入 AI 上下文」，不防御已经以你的用户身份运行的恶意程序。
 
----
+</details>
 
-## 工程结构
+## CLI 速查
 
 ```text
-Siphon/
-├── crates/
-│   ├── siphon-core/        # AEAD SQLite 加密库、Argon2id、RFC 6238 TOTP、TOFU 策略、流式脱敏、本地 IPC
-│   └── siphon-cli/         # 单二进制 `siphon` CLI 与 stdio MCP Server
-├── src-tauri/              # Tauri v2 托盘守护进程、窗口管理、Touch ID / Windows Hello、剪贴板保护、应用内更新
-├── src/                    # React + TypeScript + Tailwind v4（Calm Glass 界面）
-└── docs/                   # 架构说明与界面截图
+siphon list [--json]                                  列出 AI 可见的条目（仅元数据）
+siphon run [-e KEY=VAL]... [--cwd DIR] -- <cmd> ...   解析引用名后执行，输出自动脱敏
+siphon mcp                                            以 stdio 方式启动 MCP Server
+siphon status                                         查看守护进程与保险库状态
+siphon lock                                           立即锁定保险库并清除内存中的密钥
 ```
 
----
+引用名写作 `{{引用名}}`，代表这条凭据的主值；`{{引用名.字段}}` 可以取指定字段，字段可以是 `username`、`password`、`totp`、`url`、`host`、`port` 或自定义字段名。
+
+```bash
+# 通过环境变量传入，凭据不会出现在 `ps` 里
+siphon run -e PGUSER={{prod_db.username}} -e PGPASSWORD={{prod_db.password}} -- \
+  psql -h db.internal -c "select 1"
+```
+
+## 从源码构建
+
+需要 Rust 1.88+、[Bun](https://bun.sh)（或 Node.js 20+），系统为 macOS 或 Windows 10/11。
+
+```bash
+git clone https://github.com/SheldonParsons/Siphon.git && cd Siphon
+bun install
+cargo test --workspace                 # 单元测试、安全回归测试与 CLI/MCP 端到端测试
+bun run tauri dev                      # 以开发模式运行桌面端
+cargo build --release -p siphon-cli    # 产物在 target/release/siphon
+bun run tauri build                    # 打包 .dmg（macOS）或 NSIS 安装包（Windows）
+```
+
+Release 构建开启了 `opt-level = "z"`、fat LTO 并去除符号表，`siphon` CLI 约 410 KB（arm64 release 构建）。
+
+<details>
+<summary><b>目录结构</b></summary>
+
+```text
+crates/siphon-core   保险库（SQLite + AES-GCM）、Argon2id、TOTP、策略与域名校验、流式脱敏、IPC
+crates/siphon-cli    `siphon` 可执行文件：CLI 与 stdio MCP Server
+src-tauri            托盘守护进程、窗口管理、审批浮窗、Touch ID / Windows Hello、剪贴板保护、更新
+src                  React + Tailwind v4 界面
+docs                 架构说明、截图与 README 插图
+```
+
+</details>
 
 ## 开源协议
 

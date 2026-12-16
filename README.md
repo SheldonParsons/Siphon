@@ -1,125 +1,80 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="design/brand/siphon-lockup-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="design/brand/siphon-lockup-light.svg" />
-  <img alt="Siphon" src="design/brand/siphon-lockup-light.svg" height="44" />
+  <source media="(prefers-color-scheme: dark)" srcset="design/brand/siphon-lockup-dark.svg">
+  <img alt="Siphon" src="design/brand/siphon-lockup-light.svg" height="40">
 </picture>
 
-### Local Encrypted Credential Vault & Zero-Exposure Pipe for AI Agents
+<h3>Your AI agent gets a handle. Never the key.</h3>
 
-Keep API keys, passwords, short-lived tokens, and 2FA codes encrypted on your machine—and let **Claude Code**, **Cursor**, **Antigravity**, and **Codex** use them **without ever seeing plaintext**.
+Siphon is a local, encrypted vault for API keys, passwords, tokens and 2FA codes.<br>
+Claude Code, Cursor, Codex and Antigravity can use them through it without ever seeing the plaintext.
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1c1c1e?style=flat-square)](#installation)
-[![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-1c1c1e?style=flat-square)](#architecture)
-[![CLI Size](https://img.shields.io/badge/CLI%20binary-~410%20KB-1c1c1e?style=flat-square)](#footprint)
-[![License](https://img.shields.io/badge/license-MIT-1c1c1e?style=flat-square)](#license)
+[![macOS · Windows](https://img.shields.io/badge/macOS%20·%20Windows-1c1c1e?style=flat-square)](#quick-start)
+[![Rust + Tauri v2](https://img.shields.io/badge/Rust%20+%20Tauri%20v2-1c1c1e?style=flat-square)](#build-from-source)
+[![MCP server](https://img.shields.io/badge/MCP%20server-1c1c1e?style=flat-square)](#3-connect-your-agent)
+[![MIT license](https://img.shields.io/badge/MIT%20license-1c1c1e?style=flat-square)](LICENSE)
 
-<br />
+<br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png" />
-  <img alt="Siphon Desktop Vault" src="docs/screenshots/main-light.png" width="880" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/terminal-en-dark.svg">
+  <img alt="Without Siphon, curl -v prints the API key back into the agent's context. With Siphon, the agent passes {{openai_7k4p2m}} and the echoed header shows [REDACTED:openai_7k4p2m]." src="docs/readme/terminal-en-light.svg" width="880">
 </picture>
 
 </div>
 
----
+## How it works
 
-## Why Siphon?
+1. **Store** a credential in the desktop app. It gets a handle such as `{{openai_7k4p2m}}`.
+2. **Reference** the handle wherever the agent would have pasted the key: in a command, a script argument, or an env var.
+3. **Run** the command through `siphon run` or the MCP tool. The Siphon daemon checks the item's policy, decrypts it in memory, starts the process directly (no shell), and scans its `stdout` and `stderr` as they stream. Any copy of the secret is replaced with `[REDACTED:<handle>]` before it reaches the agent. This covers raw text, Base64, hex, URL-encoded, JSON-escaped and HTTP Basic forms, even when a match is split across chunks.
 
-Working with AI coding agents creates an awkward daily trade-off:
-- You want your agent to call APIs, run test scripts, query databases, or fetch CI artifacts—which requires real credentials.
-- Pasting raw API keys, cookies, or passwords into chat exposes them to prompts, tool logs, and model context—and even if you pass them via env vars, a single `curl -v` or error stack trace can echo the secret right back into the agent's context.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/flow-en-dark.svg">
+    <img alt="The AI agent sends handles over local IPC to the Siphon daemon, which checks policy, decrypts in memory, spawns the command without a shell and redacts its output before returning it." src="docs/readme/flow-en-light.svg" width="880">
+  </picture>
+</p>
 
-**Siphon solves both directions in one local tool:**
-1. **Personal daily vault**: A quiet macOS menu bar / Windows system tray app (`Cmd+Shift+K` / `Ctrl+Shift+K` to summon in `<16ms`) for managing API keys, logins, temporary tokens with TTL countdowns, offline RFC 6238 TOTP codes, server credentials, and `.env` key-value sets.
-2. **Zero-exposure credential pipe**: AI agents only see non-sensitive metadata and reference handles (such as `{{openai_7k4p2m}}` or `{{aws_r4t9y2.totp}}`). When a command executes, Siphon resolves and injects secrets strictly inside the local daemon, runs the subprocess directly (no shell interpolation), and **stream-scans `stdout`/`stderr` in real time** to replace any echoed plaintext or encoded variant with `[REDACTED:<handle>]`.
+## Quick start
 
----
+### 1. Install the desktop app
 
-## How It Works
+Download the latest build from [Releases](https://github.com/SheldonParsons/Siphon/releases/latest):
 
-```mermaid
-flowchart LR
-    Agent["AI Agent<br/>(Claude Code / Cursor / Codex)"]
-    CLI["siphon CLI / MCP<br/>(zero plaintext)"]
-    Daemon["Siphon Local Daemon<br/>(Rust · AES-256-GCM Vault)"]
-    Sub["Target Subprocess<br/>(env / argv injected)"]
+| Platform | File |
+|---|---|
+| macOS, Apple silicon | `Siphon_<version>_aarch64.dmg` |
+| macOS, Intel | `Siphon_<version>_x64.dmg` |
+| Windows 10/11 | `Siphon_<version>_x64-setup.exe` |
 
-    Agent -- "1. list_credentials / {{handle}}" --> CLI
-    CLI -- "2. Local IPC (0600 Socket / Owner Pipe)<br/>handles only, no secrets" --> Daemon
-    Daemon -- "3. Policy + TOFU Domain Check<br/>Decrypt in RAM & spawn" --> Sub
-    Sub -- "4. stdout / stderr stream" --> Daemon
-    Daemon -- "5. Sliding-Window Multi-Variant Redaction<br/>[REDACTED:handle]" --> CLI
-    CLI -- "6. Safe redacted output" --> Agent
+Or [build from source](#build-from-source).
+
+Create a master password, then add your first item. Paste a key, an `otpauth://` link or a QR screenshot, and Siphon detects the type for you. The app lives in the menu bar (macOS) or system tray (Windows). Press `⌘⇧K` / `Ctrl+Shift+K` to toggle the window.
+
+### 2. Put the CLI on your `PATH`
+
+The desktop app bundles `siphon` and includes a one-click **Install CLI to PATH** button on the **Connect AI Assistant** page (links to `/usr/local/bin/siphon` or `~/.local/bin/siphon` on macOS, or installs to `%LOCALAPPDATA%\Siphon\bin\siphon.exe` on Windows). Or download the standalone CLI from the same release page (`siphon-aarch64-apple-darwin.tar.gz`, `siphon-x86_64-apple-darwin.tar.gz`, `siphon-x86_64-pc-windows-msvc.zip`):
+
+```bash
+tar -xzf siphon-aarch64-apple-darwin.tar.gz
+sudo mv siphon /usr/local/bin/        # any directory on PATH works
+siphon status
+# daemon: running | vault: unlocked | items: 6 (ai_visible: 4) | idle_lock: disabled
 ```
 
----
+The CLI never decrypts anything by itself. It forwards requests to the running desktop app over a local socket (macOS) or named pipe (Windows), so the app must be running and unlocked.
 
-## Key Features
+### 3. Connect your agent
 
-### 1. Zero-Exposure AI Pipe (MCP + CLI)
-- **Dual entry points sharing one core**: Works natively as a stdio **MCP Server** (`siphon mcp`) and as a standalone **CLI wrapper** (`siphon list`, `siphon run`, `siphon status`).
-- **One-click onboarding prompt**: Built-in **Connect AI Assistant** view copies a complete prompt (including MCP config, CLI commands, and your allowed reference list—never plaintext) ready to paste into Claude Code, Cursor, Antigravity, or Codex.
-- **Bidirectional streaming redaction**: Powered by an `Aho-Corasick` sliding-window redactor that catches secrets even when split across arbitrary chunk boundaries, covering:
-  - Raw plaintext
-  - Base64 (standard, unpadded, URL-safe, and trailing-newline `echo "$KEY" | base64`)
-  - Hex (lowercase & uppercase), URL-encoded, JSON-escaped, and HTTP Basic Auth (`base64(user:pass)`)
-- **AI discovery with human guidance**: Attach an optional **Description for AI** (`ai_description`) to any credential to specify environment boundaries or usage rules (strictly separated from private notes, which are never exposed to AI).
+The **Connect AI Assistant** page in the app copies a ready-made prompt for your agent. It contains the MCP config, CLI usage and your list of available handles, and never any plaintext. To configure it by hand:
 
-### 2. TOFU Domain Learning & Granular Policies
-- **Three clear access modes per item**: `Off` (invisible to AI), `Ask every time`, or `Auto-allow`.
-- **Trust On First Use (TOFU)**: You don't have to pre-configure domain whitelists. The first time an `Auto-allow` credential contacts a new domain, Siphon asks once with a lightweight floating popup; click **Trust domain** and Siphon persists it into the authenticated whitelist so the same domain runs silently from then on—while requests to any unexpected host are blocked.
-- **Non-focus-stealing confirmation**: The approval popup opens with `focused(false)` and never binds `Enter` to approve (`Esc` denies immediately; approval requires an explicit click).
-
-<div align="center">
-  <table>
-    <tr>
-      <td align="center" width="54%">
-        <img src="docs/screenshots/create-item.png" alt="Smart Paste & Two-Step Create Dialog" />
-        <br />
-        <sub><b>Smart Paste &amp; Tailored Creation</b> — auto-detects <code>sk-</code>, <code>github_pat_</code>, <code>otpauth://</code>, QR screenshots, and <code>.env</code></sub>
-      </td>
-      <td align="center" width="46%">
-        <img src="docs/screenshots/approval-popup.png" alt="TOFU Domain Confirmation Popup" />
-        <br />
-        <sub><b>TOFU First-Time Domain Confirmation</b> — trust once, silent forever; blocks unexpected domains</sub>
-      </td>
-    </tr>
-  </table>
-</div>
-
-### 3. Daily Personal Credential Manager
-- **Quiet menu bar / tray app**: Runs in macOS Accessory mode (no Dock icon) and Windows System Tray (`skip_taskbar`). Warm-hides for `<16ms` instant summon via `Cmd+Shift+K` / `Ctrl+Shift+K`, and automatically destroys the idle WebView after 5 minutes to drop background memory back to pure Rust.
-- **Built-in RFC 6238 TOTP (2FA)**: Supports drag-and-drop or `⌘V` pasted QR screenshots (offline decoding), `otpauth://` URIs, manual Base32 keys, live 30s/60s countdown ring, SHA-1/256/512, 6/8 digits, and dynamic `{{handle.totp}}` injection for AI.
-- **Short-lived Token TTL**: Expiry countdown, near-expiry banner, and one-click paste-to-renew.
-- **`.env` friendly**: Batch import `.env` files (smartly marking secret keys), one-click copy as `.env`, and one-click copy of `title + username + password` for login accounts.
-- **Native biometrics & seamless updates**: macOS Touch ID (`LocalAuthentication`) and Windows Hello (`UserConsentVerifier`), plus signed in-app updates (with silent zero-wizard NSIS updates on Windows).
-
----
-
-## Security Architecture
-
-| Layer | Design |
-|---|---|
-| **At-rest encryption** | SQLite (`0600` on `vault.db`, `-wal`, `-shm` inside `0700` dir) with **Argon2id** (32 MiB, t=3, p=1) + **AES-256-GCM** envelope encryption. |
-| **Policy tamper protection** | `category`, `lifecycle`, `expires_at`, `ai_visible`, and `ai_policy` are stored inside encrypted metadata and bound into the AES-GCM AAD of both metadata and secret blobs—direct SQLite `UPDATE` tampering immediately fails decryption. |
-| **Zero-plaintext IPC** | Local Unix Socket (`0600` + `getpeereid` / `LOCAL_PEERPID` peer process auditing) on macOS/Linux; Owner-only DACL (`D:P(A;;GA;;;OW)`) Named Pipe on Windows. No RPC ever returns plaintext secrets. |
-| **Execution hardening** | Direct `Command::new` spawn (no shell), `curl` auto-prepends `-q` (ignores `~/.curlrc`), strips `DYLD_*`/`LD_*`/`PYTHONSTARTUP`/`NODE_OPTIONS`/`CURL_HOME` and blocks explicit `-e PATH` overrides, executes canonical resolved binary paths, and protects against backslash URL authority spoofing. |
-| **UI privilege boundary** | Strict production CSP (`default-src 'none'; connect-src 'none'`), isolated capabilities between `main` and `approval` windows, masked-by-default detail view (copies execute inside Rust without touching JS), and full UI reveal/copy/edit audit logging. |
-| **Clipboard hygiene** | Secret copies set macOS `org.nspasteboard.ConcealedType` / `TransientType` and Windows `ExcludeClipboardContentFromMonitorProcessing` (`Win+V` & Cloud Clipboard exclusion), with optional hash-verified auto-clear. |
-
----
-
-## Quick Start with AI Agents
-
-### 1. Connect via MCP (Recommended)
-
-Add Siphon to **Claude Code** (`~/.claude.json`), **Cursor** (`.cursor/mcp.json`), or **Antigravity**:
+<table>
+<tr><td><b>Claude Code</b> · <b>Cursor</b> · <b>Antigravity</b></td><td><b>Codex CLI</b></td></tr>
+<tr><td>
 
 ```json
 {
@@ -132,91 +87,149 @@ Add Siphon to **Claude Code** (`~/.claude.json`), **Cursor** (`.cursor/mcp.json`
 }
 ```
 
-Or **Codex CLI** (`~/.codex/config.toml`):
+</td><td>
 
 ```toml
+# ~/.codex/config.toml
 [mcp_servers.siphon]
 command = "siphon"
 args = ["mcp"]
 ```
 
-### 2. Use via CLI
+</td></tr>
+</table>
+
+Where the JSON goes: `~/.claude.json` for Claude Code, `.cursor/mcp.json` for Cursor, and the MCP settings for Antigravity. If `siphon` is not on the agent's `PATH`, use the absolute path to the binary.
+
+The MCP server exposes two tools:
+
+| Tool | What the agent gets |
+|---|---|
+| `list_credentials` | Handles, categories, available fields, expiry, allowed domains and your notes for AI. No secrets. |
+| `run_with_credentials` | Runs `command` + `args` (+ optional `env`, `cwd`) with `{{handle}}` placeholders resolved, and returns redacted output. |
+
+### 4. Try it
 
 ```bash
-# Check daemon & vault status
-siphon status
+siphon list
+# HANDLE                 CATEGORY   POLICY    STATUS    DESCRIPTION
+# {{openai_7k4p2m}}      api_key    silent    active    OpenAI · Production
 
-# List AI-visible credential metadata (zero plaintext)
-siphon list --json
-
-# Inject via environment variables (recommended over CLI args) and stream-redact output
-siphon run -e OPENAI_API_KEY={{openai_7k4p2m}} -- \
-  curl -s https://api.openai.com/v1/models \
-  -H "Authorization: Bearer $OPENAI_API_KEY"
-
-# Inject multiple fields (e.g. username, password, or live TOTP code)
-siphon run -e DB_USER={{prod_db.username}} -e DB_PASS={{prod_db.password}} -- \
-  psql -h db.internal -c "SELECT 1"
+siphon run -- curl -s https://api.openai.com/v1/models \
+  -H "Authorization: Bearer {{openai_7k4p2m}}"
 ```
 
----
+## The app
 
-## Footprint
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/main-dark.svg">
+    <img alt="Siphon main window: item list, credential fields and the AI access panel" src="docs/readme/main-light.svg" width="880">
+  </picture>
+</p>
 
-Designed for minimal disk and background memory usage (`opt-level = "z"`, `lto = "fat"`, `strip = "symbols"`):
+<table>
+<tr>
+<td width="56%" valign="top"><img alt="New item dialog with smart paste and six item types" src="docs/readme/create-item.svg"></td>
+<td width="44%" valign="top"><img alt="Approval popup for a first visit to a new domain" src="docs/readme/approval-popup.svg"></td>
+</tr>
+<tr>
+<td><sub><b>Smart paste.</b> Detects <code>sk-</code>, <code>github_pat_</code>, <code>otpauth://</code>, QR screenshots and <code>.env</code> files, then shows only the fields that type needs.</sub></td>
+<td><sub><b>First-visit approval.</b> The popup never takes focus, and <code>Esc</code> denies. Approving always takes a click.</sub></td>
+</tr>
+</table>
 
-- **Standalone `siphon` CLI + MCP binary**: `~410 KB` (release)
-- **Desktop app installer**: `~5–10 MB`
-- **Idle background memory** (after WebView auto-reclaim): `~10–25 MB`
+<sub>The interface is currently in Simplified Chinese.</sub>
 
----
+**Everyday vault features**
 
-## Installation & Build from Source
+- **Six item types:** API keys, logins, short-lived tokens, 2FA codes, servers and devices, and free-form key/value sets.
+- **Offline TOTP (RFC 6238):** SHA-1/256/512, 6 or 8 digits, 30 s or 60 s periods. Import from a QR screenshot, an `otpauth://` link or a Base32 key. Agents can inject the current code with `{{handle.totp}}`.
+- **Token lifetimes:** countdown, a warning when expiry is close, and paste-to-renew. Expired tokens are refused for AI use.
+- **`.env` round-trip:** import a `.env` file, or copy a key/value item back out as `.env`.
+- **Unlock, backup, updates:** Touch ID (macOS) or Windows Hello unlock, password-sealed encrypted backup export/import, and signed in-app updates.
+- **Notes for AI:** an optional per-item note, such as "staging only" or "read-only scope", that agents can see. Your private notes are never exposed.
 
-### Prerequisites
-- Rust `1.88+` (`cargo`)
-- [Bun](https://bun.sh/) `1.2+` (or Node.js `20+`)
-- macOS 13+ or Windows 10/11
+## Access control
 
-### Development
+Every item has one of three AI access modes:
 
-```bash
-git clone https://github.com/SheldonParsons/Siphon.git
-cd Siphon
-bun install
+| Mode | What happens when an agent references the item |
+|---|---|
+| **Off** | The handle behaves as if it does not exist. Agents cannot list it or use it. |
+| **Ask every time** | A small popup asks you first. You can allow once, allow for 10 minutes, or always allow. If you do nothing for 60 seconds, the request is denied. |
+| **Auto-allow** | Runs without asking. The first time the command targets a domain the item hasn't used before, Siphon asks once (trust on first use). Trusted domains are saved to the item, and requests to any other host are blocked from then on. |
 
-# Run full workspace unit, security regression & E2E tests
-cargo test --workspace
+Some requests always need a confirmation, with no 10-minute grace: a proxy set through the command or a remote `HTTP(S)_PROXY`, or an item that has allowed domains when no domain can be found in the command. URLs that hide the real host behind a backslash (`https://evil.com\@api.openai.com`) are rejected outright.
 
-# Launch desktop app in dev mode
-bun run tauri dev
-```
+## Security model
 
-### Production Build
+| Layer | Implementation |
+|---|---|
+| **At rest** | SQLite vault with Argon2id key derivation (32 MiB, t=3, p=1) and AES-256-GCM envelope encryption. `vault.db`, `-wal` and `-shm` are `0600` inside a `0700` directory. |
+| **Tamper evidence** | Each item's policy (`category`, `lifecycle`, `expires_at`, `ai_visible`, `ai_policy`) is bound into the AES-GCM associated data of its encrypted blobs. Editing those columns directly in SQLite makes the item fail to decrypt. |
+| **IPC** | Unix socket at `0600` with peer UID verification (macOS / Linux), or a named pipe with an owner-only DACL (Windows). No IPC call ever returns plaintext. |
+| **Execution** | No shell. The resolved binary path is canonicalized before it runs. Loader and runtime hijack variables (`DYLD_*`, `LD_*`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `CURL_HOME`, …) are stripped, and `-e PATH=…` cannot redirect binary lookup. `curl` always gets `-q`, so `~/.curlrc` is ignored. |
+| **Desktop UI** | Strict CSP (`default-src 'none'; connect-src 'none'`). Secrets are masked by default, copies happen in Rust without passing through the WebView, and every reveal, copy or edit is written to the audit log. |
+| **Clipboard** | Secret copies are marked concealed and transient on macOS and excluded from clipboard history and Cloud Clipboard on Windows. Auto-clear is optional and only clears if the clipboard still holds the same value. |
 
-```bash
-# Build standalone CLI (target/release/siphon)
-cargo build --release -p siphon-cli
+<details>
+<summary><b>Limits worth knowing</b></summary>
 
-# Build desktop installer (.dmg on macOS, NSIS .exe on Windows)
-bun run tauri build
-```
+<br>
 
----
+- Redaction covers the process's `stdout` and `stderr`. A program that writes the secret to a file, or sends it over the network to an allowed host, is outside what output scanning can see.
+- Interpreters and shells (`python`, `node`, `sh`, `env`, `base64`, …) can transform a secret in ways no scanner can predict. Turn on the high-risk command guard in Settings (off by default) to always require confirmation for them, for `curl` / `wget` flags like `-o`, `--proxy` or `--resolve`, and for binaries outside system directories.
+- Placeholders in arguments are visible in the process list (`ps`) while the command runs. Prefer `-e VAR={{handle}}` for tools that read credentials from the environment, such as `PGPASSWORD` or SDK keys. Because there is no shell, `$VAR` inside arguments is not expanded.
+- Siphon keeps secrets out of the agent's context. It does not defend against malware already running as your user.
 
-## Project Structure
+</details>
+
+## CLI reference
 
 ```text
-Siphon/
-├── crates/
-│   ├── siphon-core/        # AEAD SQLite vault, Argon2id, RFC 6238 TOTP, TOFU policy, streaming redactor, local IPC
-│   └── siphon-cli/         # Single-binary `siphon` CLI & stdio MCP Server
-├── src-tauri/              # Tauri v2 tray daemon, window manager, Touch ID / Windows Hello, clipboard guard, updater
-├── src/                    # React + TypeScript + Tailwind v4 ("Calm Glass" UI)
-└── docs/                   # Architecture explainer & screenshots
+siphon list [--json]                                  AI-visible items (metadata only)
+siphon run [-e KEY=VAL]... [--cwd DIR] -- <cmd> ...   run with placeholders resolved, output redacted
+siphon mcp                                            MCP server over stdio
+siphon status                                         daemon / vault state
+siphon lock                                           lock the vault and wipe keys from memory
 ```
 
----
+Placeholders are `{{handle}}` for the item's main value, or `{{handle.field}}` where `field` is `username`, `password`, `totp`, `url`, `host`, `port` or a custom key.
+
+```bash
+# Credentials read from the environment stay out of `ps`
+siphon run -e PGUSER={{prod_db.username}} -e PGPASSWORD={{prod_db.password}} -- \
+  psql -h db.internal -c "select 1"
+```
+
+## Build from source
+
+You need Rust 1.88+, [Bun](https://bun.sh) (or Node.js 20+), and macOS or Windows 10/11.
+
+```bash
+git clone https://github.com/SheldonParsons/Siphon.git && cd Siphon
+bun install
+cargo test --workspace                 # unit, security regression and CLI/MCP end-to-end tests
+bun run tauri dev                      # desktop app in development mode
+cargo build --release -p siphon-cli    # target/release/siphon
+bun run tauri build                    # .dmg (macOS) or NSIS installer (Windows)
+```
+
+Release builds use `opt-level = "z"`, fat LTO and stripped symbols. The `siphon` CLI binary is about 410 KB (arm64 release build).
+
+<details>
+<summary><b>Project layout</b></summary>
+
+```text
+crates/siphon-core   vault (SQLite + AES-GCM), Argon2id, TOTP, policy & domain checks, streaming redactor, IPC
+crates/siphon-cli    the `siphon` binary: CLI and stdio MCP server
+src-tauri            tray daemon, windows, approval popup, Touch ID / Windows Hello, clipboard guard, updater
+src                  React + Tailwind v4 interface
+docs                 architecture notes, screenshots and README illustrations
+```
+
+</details>
 
 ## License
 
