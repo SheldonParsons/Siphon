@@ -453,8 +453,10 @@ where
             }
         }
         let h = handler.clone();
+        let raw_handle = handle as usize;
         std::thread::spawn(move || {
-            let mut file = unsafe { std::fs::File::from_raw_handle(handle as RawHandle) };
+            let h_ptr = raw_handle as RawHandle;
+            let mut file = unsafe { std::fs::File::from_raw_handle(h_ptr) };
             let req = read_frame::<_, IpcRequest>(&mut file);
             let sender = FrameSender::new(file);
             match req {
@@ -463,7 +465,7 @@ where
                     let _ = sender.send(&IpcResponse::from_err(&e));
                 }
             }
-            unsafe { DisconnectNamedPipe(handle) };
+            unsafe { DisconnectNamedPipe(h_ptr) };
         });
     };
     if sd_ok && !sd.is_null() {

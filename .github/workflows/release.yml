@@ -96,7 +96,7 @@ jobs:
           tagName: ${{ steps.meta.outputs.tag }}
           releaseName: "Siphon ${{ steps.meta.outputs.tag }}"
           releaseBody: "See release assets below for macOS (.dmg), Windows (.exe), and standalone `siphon` CLI binaries."
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
 
