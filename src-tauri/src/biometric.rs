@@ -35,16 +35,16 @@ fn verify_macos(reason: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn verify_windows(reason: &str, parent_hwnd: Option<isize>) -> Result<(), String> {
-    use windows::Foundation::IAsyncOperation;
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
     use windows::core::{HSTRING, factory};
+    use windows_future::IAsyncOperation;
 
     let avail = UserConsentVerifier::CheckAvailabilityAsync()
-        .and_then(|op| op.join())
+        .and_then(|op| op.get())
         .map_err(|e| format!("无法检测 Windows Hello 状态: {e}"))?;
 
     if avail != UserConsentVerifierAvailability::Available {
@@ -61,12 +61,12 @@ fn verify_windows(reason: &str, parent_hwnd: Option<isize>) -> Result<(), String
                     HWND(raw_hwnd as *mut core::ffi::c_void),
                     &msg,
                 )
-                .and_then(|op| op.join())
+                .and_then(|op| op.get())
                 .map_err(|e| format!("Windows Hello 验证调用失败: {e}"))?
         }
     } else {
         UserConsentVerifier::RequestVerificationAsync(&msg)
-            .and_then(|op| op.join())
+            .and_then(|op| op.get())
             .map_err(|e| format!("Windows Hello 验证调用失败: {e}"))?
     };
 
