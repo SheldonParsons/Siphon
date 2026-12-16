@@ -219,9 +219,20 @@ pub fn resolve_and_check_executable(program: &str, env: &[(String, String)]) -> 
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
             .map(|(_, v)| v.as_str())
             .unwrap_or("");
-        std::env::split_paths(path_val)
-            .map(|dir| dir.join(program))
-            .find(|cand| cand.is_file())
+        std::env::split_paths(path_val).find_map(|dir| {
+            let direct = dir.join(program);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            #[cfg(windows)]
+            if Path::new(program).extension().is_none() {
+                let with_exe = dir.join(format!("{program}.exe"));
+                if with_exe.is_file() {
+                    return Some(with_exe);
+                }
+            }
+            None
+        })
     };
 
     let Some(found) = candidate else {
@@ -248,10 +259,12 @@ fn is_trusted_system_path(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
+        // Strip Windows `\\?\` verbatim prefix produced by `std::fs::canonicalize`.
         let lower = s.to_ascii_lowercase();
-        lower.starts_with(r"c:\windows\system32\")
-            || lower.starts_with(r"c:\program files\")
-            || lower.starts_with(r"c:\program files (x86)\")
+        let normalized = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
+        normalized.starts_with(r"c:\windows\system32\")
+            || normalized.starts_with(r"c:\program files\")
+            || normalized.starts_with(r"c:\program files (x86)\")
     }
 }
 
