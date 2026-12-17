@@ -8,6 +8,7 @@ fn main() {
             .compile("siphon_biometric_macos");
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AppKit");
     }
 
     // Allow `cargo check` / `cargo test --workspace` on fresh checkouts without running

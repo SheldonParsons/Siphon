@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, Terminal, X } from "lucide-react";
+import { AlertTriangle, Check, Terminal } from "lucide-react";
 import { api, ApprovalRequest } from "@/lib/api";
 import { PRIMARY_BTN_CLS } from "@/lib/ui";
 import { RefChip } from "./BrandIcons";
@@ -8,9 +8,7 @@ import { GlassButton } from "@/components/liquid-glass";
 export function ApprovalView() {
   const [req, setReq] = useState<ApprovalRequest | null>(null);
   const [left, setLeft] = useState(60);
-  const [result, setResult] = useState<
-    "deny" | "allow_once" | "allow_10m" | "allow_always" | "trust_domains" | null
-  >(null);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     api.getPendingApproval().then(setReq).catch(() => {});
@@ -19,13 +17,14 @@ export function ApprovalView() {
   const decide = async (
     d: "deny" | "allow_once" | "allow_10m" | "allow_always" | "trust_domains"
   ) => {
-    if (result) return;
-    setResult(d);
+    if (submitting) return;
+    setSubmitting(true);
+    // Backend destroys this window immediately (0ms) and restores focus to previous app
     await api.resolveApproval(d).catch(() => {});
   };
 
   useEffect(() => {
-    if (result) return;
+    if (submitting) return;
     const t = setInterval(() => {
       setLeft((prev) => {
         if (prev <= 1) {
@@ -36,7 +35,7 @@ export function ApprovalView() {
       });
     }, 1000);
     return () => clearInterval(t);
-  }, [result]);
+  }, [submitting]);
 
   useEffect(() => {
     // Security F-06: Only Escape denies immediately. Never bind Enter to approve!
@@ -45,7 +44,7 @@ export function ApprovalView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [result]);
+  }, [submitting]);
 
   const unknownHost = req ? req.target_domains.length === 0 : false;
   const allowGrace = Boolean(req?.allow_grace);
@@ -67,17 +66,17 @@ export function ApprovalView() {
   };
 
   return (
-    <div className="w-screen h-screen bg-window text-ink flex flex-col overflow-hidden select-none relative">
-      {/* Header */}
+    <div className="w-screen h-screen bg-window text-ink flex flex-col overflow-hidden select-none border border-line/80">
+      {/* Header (drag region) */}
       <div
         data-tauri-drag-region
-        className="px-6 pt-5 pb-4 flex items-start gap-3 shrink-0"
+        className="px-6 pt-5 pb-3.5 flex items-start gap-3 shrink-0"
       >
-        <span className="size-10 rounded-xl bg-group grid place-items-center shrink-0 text-ink-2">
+        <span className="size-10 rounded-xl bg-group border border-line/70 grid place-items-center shrink-0 text-ink-2">
           <Terminal className="size-5" />
         </span>
         <div className="flex-1 min-w-0">
-          <div className="text-base font-semibold text-ink truncate">
+          <div className="text-[15.5px] font-semibold text-ink truncate leading-snug">
             {sourceName} 想使用一个密钥
           </div>
           <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -104,12 +103,12 @@ export function ApprovalView() {
       </div>
 
       {/* Command preview (scrollable, full summary preserved per F-04) */}
-      <div className="mx-6 flex-1 min-h-0 rounded-xl bg-group px-3.5 py-3 font-mono text-[12.5px] leading-6 text-ink-2 scroll-y break-all whitespace-pre-wrap">
+      <div className="mx-6 flex-1 min-h-0 rounded-xl bg-group border border-line/60 px-3.5 py-3 font-mono text-[12.5px] leading-6 text-ink-2 scroll-y break-all whitespace-pre-wrap">
         {req ? renderCmd(req.command_summary) : "正在读取请求…"}
       </div>
 
       {/* Target site verification / TOFU guidance */}
-      <div className="mx-6 mt-3 flex items-start gap-2 text-sm shrink-0">
+      <div className="mx-6 mt-3 flex items-start gap-2 text-[13px] shrink-0">
         {unknownHost ? (
           <>
             <AlertTriangle className="size-4 text-warn shrink-0 mt-0.5" />
@@ -124,6 +123,13 @@ export function ApprovalView() {
               首次访问{" "}
               <span className="font-mono text-ink">{tofuDomains.join(", ")}</span>
               ，点击信任后将自动记住，后续相同网站只会提醒这一次、不再询问。
+            </span>
+          </>
+        ) : !allowGrace ? (
+          <>
+            <AlertTriangle className="size-4 text-bad shrink-0 mt-0.5" />
+            <span className="text-ink-2 leading-snug">
+              {req?.reason || "检测到高风险调用，请核对命令后决定"}
             </span>
           </>
         ) : (
@@ -141,9 +147,10 @@ export function ApprovalView() {
       </div>
 
       {/* Actions (F-11: hide grace/always/trust buttons when allow_grace is false) */}
-      <div className="px-6 py-4 flex items-center gap-2 shrink-0">
+      <div className="px-6 pt-4 pb-3 flex items-center gap-2 shrink-0">
         <GlassButton
           size="sm"
+          disabled={submitting}
           onClick={() => decide("deny")}
           className="!text-bad"
         >
@@ -152,12 +159,17 @@ export function ApprovalView() {
         <span className="flex-1" />
         {isTofu ? (
           <>
-            <GlassButton size="sm" onClick={() => decide("allow_once")}>
+            <GlassButton
+              size="sm"
+              disabled={submitting}
+              onClick={() => decide("allow_once")}
+            >
               仅允许这一次
             </GlassButton>
             <GlassButton
               material="tinted"
               size="sm"
+              disabled={submitting}
               onClick={() => decide("trust_domains")}
               className={PRIMARY_BTN_CLS}
             >
@@ -168,10 +180,18 @@ export function ApprovalView() {
           <>
             {allowGrace && (
               <>
-                <GlassButton size="sm" onClick={() => decide("allow_10m")}>
+                <GlassButton
+                  size="sm"
+                  disabled={submitting}
+                  onClick={() => decide("allow_10m")}
+                >
                   10 分钟内
                 </GlassButton>
-                <GlassButton size="sm" onClick={() => decide("allow_always")}>
+                <GlassButton
+                  size="sm"
+                  disabled={submitting}
+                  onClick={() => decide("allow_always")}
+                >
                   永久自动允许
                 </GlassButton>
               </>
@@ -179,6 +199,7 @@ export function ApprovalView() {
             <GlassButton
               material="tinted"
               size="sm"
+              disabled={submitting}
               onClick={() => decide("allow_once")}
               className={PRIMARY_BTN_CLS}
             >
@@ -189,43 +210,9 @@ export function ApprovalView() {
       </div>
 
       {/* Footer note (F-06: explicitly no Enter-to-approve) */}
-      <div className="px-6 pb-4 -mt-1 text-xs text-ink-3 tabular shrink-0">
-        {left} 秒内不处理将自动拒绝 · Esc 拒绝 · 请点击按钮允许
+      <div className="px-6 pb-4 text-xs text-ink-3 tabular shrink-0">
+        {left} 秒内不处理将自动拒绝 · Esc 立即拒绝 · 请点击按钮允许
       </div>
-
-      {result && (
-        <div className="absolute inset-0 bg-window/92 grid place-items-center">
-          <div className="text-center px-6">
-            <div
-              className={`mx-auto size-11 grid place-items-center rounded-full ${
-                result === "deny"
-                  ? "bg-bad-soft text-bad"
-                  : "bg-ok-soft text-ok"
-              }`}
-            >
-              {result === "deny" ? <X className="size-5" /> : <Check className="size-5" />}
-            </div>
-            <div className="mt-2.5 text-base font-semibold text-ink">
-              {result === "deny"
-                ? "已拒绝，命令未执行"
-                : result === "allow_once"
-                  ? "已允许本次使用"
-                  : result === "trust_domains"
-                    ? "已信任该网站并放行"
-                    : result === "allow_always"
-                      ? "已允许并设为永久自动允许"
-                      : "10 分钟内自动允许该引用名"}
-            </div>
-            <div className="text-xs text-ink-3 mt-1">
-              {result === "trust_domains"
-                ? "已写入允许列表，以后访问相同网站将直接静默放行，不再询问"
-                : result === "allow_always"
-                  ? "以后使用该条目将直接自动允许 · 输出中密钥仍会自动替换为 [已遮盖]"
-                  : "输出中若出现密钥将自动替换为 [已遮盖]"}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

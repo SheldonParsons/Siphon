@@ -303,6 +303,63 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
     assert!(lines[2].contains("len=6"), "got: {}", lines[2]);
     assert!(lines[2].contains("[REDACTED:demo_totp]"), "got: {}", lines[2]);
 
+    // 5b. E2E zero-race check: `{{handle.file}}` MUST already be wiped & removed before CLI exits (0ms sleep!)
+    let pem_text = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH PRIVATE KEY-----\n";
+    shared
+        .lock()
+        .unwrap()
+        .upsert_item(ItemInput {
+            id: None,
+            category: Category::KeyCert,
+            lifecycle: Lifecycle::LongTerm,
+            expires_at: None,
+            ai_visible: true,
+            ai_policy: AiPolicy::Silent,
+            meta: ItemMeta {
+                title: "E2E SSH Key".into(),
+                handle: Some("demo_pem_123456".into()),
+                key_filename: Some("id_ed25519.pem".into()),
+                ..Default::default()
+            },
+            secret: ItemSecret {
+                primary: Some(pem_text.into()),
+                totp: None,
+                custom_fields: vec![],
+            },
+        })
+        .unwrap();
+
+    let eph_out = clean_cmd()
+        .args([
+            "run",
+            "--",
+            "sh",
+            "-c",
+            r#"test -f "$1" && wc -c < "$1""#,
+            "_",
+            "{{demo_pem_123456.file}}",
+        ])
+        .output()
+        .unwrap();
+    // Immediately check ephemeral dir with ZERO sleep right after CLI exits!
+    let eph_dir = dir.join("ephemeral");
+    let remaining: Vec<_> = std::fs::read_dir(&eph_dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert!(
+        remaining.is_empty(),
+        "ephemeral key files must be wiped BEFORE ExecDone returns to CLI; found: {remaining:?}"
+    );
+    assert!(
+        eph_out.status.success(),
+        "ephemeral file run failed: {}",
+        String::from_utf8_lossy(&eph_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&eph_out.stdout).trim(),
+        pem_text.len().to_string()
+    );
+
     // 6. siphon lock locks vault and blocks subsequent list
     let lock_out = Command::new(bin)
         .arg("lock")

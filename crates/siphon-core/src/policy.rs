@@ -175,9 +175,10 @@ pub fn is_dangerous_env_key(key: &str) -> bool {
 }
 
 pub fn is_proxy_env_key(key: &str) -> bool {
+    // NO_PROXY only specifies direct-connect bypass hosts and never routes traffic to a proxy.
     matches!(
         key.to_ascii_uppercase().as_str(),
-        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"
+        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY"
     )
 }
 

@@ -67,11 +67,19 @@ pub struct PreparedExec {
     pub ephemeral_files: Vec<PathBuf>,
 }
 
-impl Drop for PreparedExec {
-    fn drop(&mut self) {
+impl PreparedExec {
+    /// Overwrite with zeroes and unlink all materialized ephemeral key files immediately.
+    /// Idempotent (safe to call before sending `ExecDone` and again in `Drop`).
+    pub fn wipe_ephemeral_files(&mut self) {
         for path in self.ephemeral_files.drain(..) {
             secure_wipe_file(&path);
         }
+    }
+}
+
+impl Drop for PreparedExec {
+    fn drop(&mut self) {
+        self.wipe_ephemeral_files();
     }
 }
 
@@ -376,16 +384,11 @@ impl VaultService {
         domain_args.extend(args.iter().cloned());
 
         // F-01: Distinguish explicit `-e` proxies & remote proxies from passively inherited
-        // loopback proxies (e.g. local Clash/Surge on 127.0.0.1).
+        // loopback proxies (e.g. local Clash/Surge on 127.0.0.1). NO_PROXY is excluded because
+        // it only configures direct-connect bypass lists and never diverts traffic to a proxy.
         let explicit_proxy_keys: Vec<&str> = env
             .iter()
-            .filter(|(k, v)| {
-                !v.trim().is_empty()
-                    && matches!(
-                        k.to_ascii_uppercase().as_str(),
-                        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY"
-                    )
-            })
+            .filter(|(k, v)| !v.trim().is_empty() && crate::policy::is_proxy_env_key(k))
             .map(|(k, _)| k.as_str())
             .collect();
 
@@ -1035,7 +1038,7 @@ pub fn dispatch_ipc_stream(vault: &Arc<Mutex<VaultService>>, req: IpcRequest, se
             };
 
             // Lock is DROPPED here!
-            let prepared = match plan {
+            let mut prepared = match plan {
                 Ok(ExecPlan::Ready(p)) => p,
                 Ok(ExecPlan::NeedsApproval {
                     request,
@@ -1093,6 +1096,7 @@ pub fn dispatch_ipc_stream(vault: &Arc<Mutex<VaultService>>, req: IpcRequest, se
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
+                    prepared.wipe_ephemeral_files();
                     let (safe_msg, _) = prepared.redactor.redact_str(&e.to_string());
                     let _ = sender.send(&IpcResponse::Error {
                         code: "SPAWN_ERROR".into(),
@@ -1114,6 +1118,10 @@ pub fn dispatch_ipc_stream(vault: &Arc<Mutex<VaultService>>, req: IpcRequest, se
 
             let exit_code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
             let redacted_count = t_out.join().unwrap_or(0) + t_err.join().unwrap_or(0);
+
+            // Security: Wipe & unlink all ephemeral key files BEFORE sending ExecDone to CLI
+            // so the file is already 100% gone the instant the CLI command exits.
+            prepared.wipe_ephemeral_files();
 
             if let Some(ref audit_id) = prepared.audit_id {
                 if let Ok(guard) = vault.lock() {

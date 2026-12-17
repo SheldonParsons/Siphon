@@ -409,9 +409,21 @@ mod tests {
 
         // (d) Passively inherited loopback proxy (`127.0.0.1`) trusts already-whitelisted `Silent`
         //     items when `trust_loopback_proxy=true`, while explicit `-e` proxy still forces Confirm!
+        assert!(!policy::is_proxy_env_key("NO_PROXY"));
+        assert!(!policy::is_proxy_env_key("no_proxy"));
+        assert!(policy::is_proxy_env_key("HTTP_PROXY"));
+        assert!(policy::is_proxy_env_key("HTTPS_PROXY"));
+        assert!(policy::is_proxy_env_key("ALL_PROXY"));
+
         let loopback_env = vec![
             ("PATH".into(), TEST_SYS_PATH.into()),
+            ("HTTP_PROXY".into(), "http://127.0.0.1:7890".into()),
             ("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into()),
+            (
+                "NO_PROXY".into(),
+                "127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8,.local".into(),
+            ),
+            ("no_proxy".into(), "127.0.0.1,localhost,.local".into()),
         ];
         assert!(matches!(
             svc.evaluate_exec(
@@ -551,9 +563,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("siphon-rt-{}", crypto::random_id()));
         let db = dir.join("vault.db");
         let sys_path = vec![("PATH".into(), TEST_SYS_PATH.into())];
+        assert!(!policy::is_proxy_env_key("NO_PROXY"));
+        assert!(!policy::is_proxy_env_key("no_proxy"));
+        assert!(policy::is_proxy_env_key("HTTP_PROXY"));
+        assert!(policy::is_proxy_env_key("HTTPS_PROXY"));
+        assert!(policy::is_proxy_env_key("ALL_PROXY"));
+
         let loopback_env = vec![
             ("PATH".into(), TEST_SYS_PATH.into()),
+            ("HTTP_PROXY".into(), "http://127.0.0.1:7890".into()),
             ("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into()),
+            (
+                "NO_PROXY".into(),
+                "127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8,.local".into(),
+            ),
+            ("no_proxy".into(), "127.0.0.1,localhost,.local".into()),
         ];
 
         // 1. TOFU one-time domain learning for Silent credential with empty `allowed_domains`
