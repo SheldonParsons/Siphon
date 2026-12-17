@@ -102,6 +102,7 @@ jobs:
           releaseBody: "See release assets below for macOS (.dmg), Windows (.exe), and standalone `siphon` CLI binaries."
           releaseDraft: false
           prerelease: false
+          includeUpdaterJson: false
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
 
       - name: Collect platform bundles for OSS publishing
