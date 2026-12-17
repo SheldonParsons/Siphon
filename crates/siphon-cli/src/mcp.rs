@@ -3,6 +3,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use siphon_core::ipc::{IpcRequest, IpcResponse, send_request};
+use siphon_core::model::{AiCreateCredentialReq, AiUpdateCredentialReq};
 
 use crate::runner::{RunSpec, execute, format_ipc_err};
 
@@ -55,46 +56,117 @@ pub fn serve_stdio(endpoint: &Path) -> io::Result<()> {
 }
 
 fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "list_credentials",
-            "description": "List metadata of AI-visible credentials stored in Siphon (handles, categories, available fields, expiry status, allowed domains, and descriptions). Never returns plaintext secrets.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }
+    let field_item = json!({
+        "type": "object",
+        "properties": {
+            "key": { "type": "string" },
+            "value": { "type": "string" },
+            "source_path": { "type": "string", "description": "Local file path (e.g. .p8/.p12) encrypted into Siphon vault_blobs." },
+            "is_secret": { "type": "boolean" },
+            "kind": { "type": "string", "enum": ["text", "multiline", "file"] },
+            "ai_accessible": { "type": "boolean" }
         },
-        {
-            "name": "run_with_credentials",
-            "description": "Execute a local command with Siphon zero-exposure credential injection. Reference credentials using {{handle}} or {{handle.field}} (e.g. {{openai_key}}, {{corp_sso.totp}}) in args or env. Secrets are injected locally and automatically redacted from stdout/stderr.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "program": {
-                        "type": "string",
-                        "description": "Executable name or path (executed directly without shell)."
-                    },
-                    "args": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Command arguments (may contain {{handle}} placeholders)."
-                    },
-                    "env": {
-                        "type": "object",
-                        "additionalProperties": { "type": "string" },
-                        "description": "Extra environment variables (values may contain {{handle}} placeholders)."
-                    },
-                    "cwd": {
-                        "type": "string",
-                        "description": "Optional working directory."
-                    }
-                },
-                "required": ["program"],
-                "additionalProperties": false
-            }
+        "required": ["key"]
+    });
+    let t_list = json!({
+        "name": "list_credentials",
+        "description": "List metadata of AI-visible credentials stored in Siphon (handles, categories, available fields, attachment names, expiry status, allowed domains, and descriptions). Never returns plaintext secrets.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
         }
-    ])
+    });
+    let t_run = json!({
+        "name": "run_with_credentials",
+        "description": "Execute a local command with Siphon zero-exposure credential injection. Reference credentials using {{handle}} or {{handle.field}} (e.g. {{openai_key}}, {{corp_sso.totp}}, {{asc.AUTH_KEY_P8.file}}, {{asc.DIST_P12.base64}}) in args or env. Secrets are injected locally and automatically redacted from stdout/stderr.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "program": { "type": "string", "description": "Executable name or path (executed directly without shell)." },
+                "args": { "type": "array", "items": { "type": "string" }, "description": "Command arguments (may contain {{handle}} placeholders)." },
+                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables (values may contain {{handle}} placeholders)." },
+                "cwd": { "type": "string", "description": "Optional working directory." }
+            },
+            "required": ["program"],
+            "additionalProperties": false
+        }
+    });
+    let t_create = json!({
+        "name": "create_credential",
+        "description": "Request Siphon to create a new encrypted credential. Always triggers a risk-warning confirmation popup in Siphon (with optional 15-min batch grace); if the user disabled this setting it returns [AI_WRITE_DISABLED] (tell user to enable '允许 AI 请求新增 / 修改凭据' in Siphon Settings or manage manually). Prefer `source_path`/`primary_source_path`/`ssh_key_source_path`/`env_file_path` for local files or `generate_secret` for new secrets so plaintext never enters chat. Call `list_credentials` first to align titles, handles, and descriptions. Returns only the non-secret handle & metadata.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "Human-friendly credential title." },
+                "category": { "type": "string", "enum": ["api_key", "login", "token", "totp", "key_cert", "infra", "kv"] },
+                "primary": { "type": "string", "description": "Primary secret value (API key, password, token, PEM text). Triggers plaintext warning." },
+                "primary_source_path": { "type": "string", "description": "Local file path for key_cert imported directly by Siphon (zero plaintext to AI)." },
+                "generate_secret": { "type": "string", "enum": ["password", "hex32", "base64_32"] },
+                "username": { "type": "string" },
+                "url": { "type": "string" },
+                "provider": { "type": "string" },
+                "host": { "type": "string" },
+                "port": { "type": "integer" },
+                "protocol": { "type": "string", "enum": ["ssh", "postgres", "mysql", "redis", "rdp", "other"] },
+                "jump_host": { "type": "string" },
+                "ssh_key": { "type": "string" },
+                "ssh_key_source_path": { "type": "string" },
+                "ssh_passphrase": { "type": "string" },
+                "auth_token": { "type": "string" },
+                "public_key": { "type": "string" },
+                "totp_secret": { "type": "string" },
+                "ttl_seconds": { "type": "integer" },
+                "allowed_domains": { "type": "array", "items": { "type": "string" } },
+                "ai_description": { "type": "string" },
+                "notes": { "type": "string" },
+                "fields": { "type": "array", "items": field_item },
+                "env_file_path": { "type": "string" },
+                "attachment_paths": { "type": "array", "items": { "type": "string" } },
+                "ai_policy": { "type": "string", "enum": ["silent", "confirm", "deny"] }
+            },
+            "required": ["title", "category"]
+        }
+    });
+    let t_update = json!({
+        "name": "update_credential",
+        "description": "Request Siphon to update an existing AI-visible credential by handle (title, ai_description, fields, token renewal, local files, etc.). Never returns existing plaintext and never deletes items. Expanding allowed_domains or escalating ai_policy to 'silent' ALWAYS requires individual user confirmation. Returns updated non-secret metadata only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handle": { "type": "string", "description": "Existing AI-visible credential handle from list_credentials." },
+                "title": { "type": "string" },
+                "primary": { "type": "string" },
+                "primary_source_path": { "type": "string" },
+                "generate_secret": { "type": "string", "enum": ["password", "hex32", "base64_32"] },
+                "username": { "type": "string" },
+                "url": { "type": "string" },
+                "provider": { "type": "string" },
+                "host": { "type": "string" },
+                "port": { "type": "integer" },
+                "protocol": { "type": "string" },
+                "jump_host": { "type": "string" },
+                "ssh_key": { "type": "string" },
+                "ssh_key_source_path": { "type": "string" },
+                "ssh_passphrase": { "type": "string" },
+                "auth_token": { "type": "string" },
+                "public_key": { "type": "string" },
+                "totp_secret": { "type": "string" },
+                "ttl_seconds": { "type": "integer" },
+                "ai_description": { "type": "string" },
+                "notes": { "type": "string" },
+                "add_domains": { "type": "array", "items": { "type": "string" } },
+                "set_domains": { "type": "array", "items": { "type": "string" } },
+                "upsert_fields": { "type": "array", "items": field_item },
+                "remove_fields": { "type": "array", "items": { "type": "string" } },
+                "env_file_path": { "type": "string" },
+                "add_attachment_paths": { "type": "array", "items": { "type": "string" } },
+                "ai_policy": { "type": "string", "enum": ["silent", "confirm", "deny"] }
+            },
+            "required": ["handle"]
+        }
+    });
+    Value::Array(vec![t_list, t_run, t_create, t_update])
 }
 
 fn handle_tool_call(endpoint: &Path, params: &Value) -> Value {
@@ -155,6 +227,48 @@ fn handle_tool_call(endpoint: &Path, params: &Value) -> Value {
                     tool_text(serde_json::to_string_pretty(&body).unwrap_or_default(), out.exit_code != 0)
                 }
                 Err(msg) => tool_text(msg, true),
+            }
+        }
+        "create_credential" => {
+            let req: AiCreateCredentialReq = match serde_json::from_value(args) {
+                Ok(r) => r,
+                Err(e) => return tool_text(format!("invalid create_credential arguments: {e}"), true),
+            };
+            match send_request(
+                endpoint,
+                &IpcRequest::CreateCredential {
+                    source: "mcp".into(),
+                    req,
+                },
+            ) {
+                Ok(IpcResponse::CredentialWritten { result }) => tool_text(
+                    serde_json::to_string_pretty(&result).unwrap_or_default(),
+                    false,
+                ),
+                Ok(IpcResponse::Error { code, message }) => tool_text(format!("[{code}] {message}"), true),
+                Ok(other) => tool_text(format!("unexpected response: {other:?}"), true),
+                Err(e) => tool_text(format_ipc_err(e), true),
+            }
+        }
+        "update_credential" => {
+            let req: AiUpdateCredentialReq = match serde_json::from_value(args) {
+                Ok(r) => r,
+                Err(e) => return tool_text(format!("invalid update_credential arguments: {e}"), true),
+            };
+            match send_request(
+                endpoint,
+                &IpcRequest::UpdateCredential {
+                    source: "mcp".into(),
+                    req,
+                },
+            ) {
+                Ok(IpcResponse::CredentialWritten { result }) => tool_text(
+                    serde_json::to_string_pretty(&result).unwrap_or_default(),
+                    false,
+                ),
+                Ok(IpcResponse::Error { code, message }) => tool_text(format!("[{code}] {message}"), true),
+                Ok(other) => tool_text(format!("unexpected response: {other:?}"), true),
+                Err(e) => tool_text(format_ipc_err(e), true),
             }
         }
         other => tool_text(format!("unknown tool: {other}"), true),

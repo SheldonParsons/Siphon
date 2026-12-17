@@ -10,7 +10,7 @@ mod window_mgr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{
-    Manager, RunEvent,
+    Emitter, Manager, RunEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -50,13 +50,20 @@ fn main() {
     let setup_vault = shared_vault.clone();
     let setup_coord = approval_coord.clone();
 
-    let app = tauri::Builder::default()
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default()
         .manage(shared_vault.clone())
         .manage(approval_coord)
-        .manage(updater::PendingUpdate(Mutex::new(None)))
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .manage(updater::PendingUpdate(Mutex::new(None)));
+
+    #[cfg(not(debug_assertions))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             window_mgr::open_main_window(app);
-        }))
+        }));
+    }
+
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -72,6 +79,7 @@ fn main() {
             commands::reveal_item_field,
             commands::copy_item_field,
             commands::export_key_file,
+            commands::export_attachment_file,
             commands::patch_item_ai_meta,
             commands::get_item_detail,
             commands::upsert_item,
@@ -93,12 +101,16 @@ fn main() {
             updater::install_update,
         ])
         .setup(move |app| {
-            // Wire interactive approval popup handler into VaultService
+            // Wire interactive approval popup & live vault-change notifications into VaultService
             let app_for_approval = app.handle().clone();
+            let app_for_notify = app.handle().clone();
             let coord_for_approval = setup_coord.clone();
             if let Ok(mut v) = setup_vault.lock() {
                 v.set_approval_handler(Box::new(move |req| {
                     coord_for_approval.prompt(&app_for_approval, req)
+                }));
+                v.set_vault_changed_handler(Box::new(move || {
+                    let _ = app_for_notify.emit("siphon://vault-changed", ());
                 }));
             }
             // macOS Accessory mode: hide from Dock & Cmd+Tab completely
@@ -106,15 +118,30 @@ fn main() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             // Tray menu & icon
-            let open_item = MenuItem::with_id(app, "open", "打开 Siphon", true, None::<&str>)?;
+            let open_label = if cfg!(debug_assertions) {
+                "打开 Siphon [DEV]"
+            } else {
+                "打开 Siphon"
+            };
+            let quit_label = if cfg!(debug_assertions) {
+                "退出 Siphon [DEV]"
+            } else {
+                "退出 Siphon"
+            };
+            let tooltip = if cfg!(debug_assertions) {
+                "Siphon [DEV] — Isolated Dev Vault"
+            } else {
+                "Siphon — Zero-Exposure Credential Pipe"
+            };
+            let open_item = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
             let lock_item = MenuItem::with_id(app, "lock", "立即锁定保险库", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出 Siphon", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &lock_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::with_id(window_mgr::TRAY_ID)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .tooltip("Siphon — Zero-Exposure Credential Pipe")
+                .tooltip(tooltip)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
                     "open" => window_mgr::open_main_window(app),
                     "lock" => {
@@ -161,6 +188,11 @@ fn main() {
             if !initial_shortcut.trim().is_empty() {
                 let _ = window_mgr::register_shortcut(app.handle(), &initial_shortcut);
             }
+
+            // Auto-install bundled `siphon` CLI in release builds so AI agents & terminals work out of the box
+            std::thread::spawn(|| {
+                commands::ensure_cli_installed_on_startup();
+            });
 
             Ok(())
         })

@@ -1,13 +1,16 @@
 use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::crypto::{KeyBytes, SALT_LEN, decrypt, derive_kek, encrypt, now_unix, random_id, random_salt};
+use crate::crypto::{KeyBytes, SALT_LEN, decrypt, derive_kek, encrypt, now_unix, random_id, random_salt, sha256_hex};
 use crate::error::{Error, Result};
 use crate::model::{
-    AiPolicy, AuditDecision, AuditEntry, Category, ItemDetail, ItemInput, ItemMeta, ItemRecord,
-    ItemSecret, Lifecycle, VaultConfig,
+    AiPolicy, AttachmentMeta, AuditDecision, AuditEntry, Category, CustomFieldKind, ItemDetail,
+    ItemInput, ItemMeta, ItemRecord, ItemSecret, Lifecycle, MAX_ATTACHMENT_BYTES,
+    MAX_ITEM_ATTACHMENTS_BYTES, VaultConfig,
 };
 use crate::policy::{generate_unique_handle, validate_handle};
+use crate::redact::base64_decode;
+use crate::vault::sanitize_key_filename;
 
 const AAD_DEK: &[u8] = b"siphon:dek:v1";
 
@@ -71,7 +74,17 @@ impl VaultStore {
                  redacted_count INTEGER NOT NULL DEFAULT 0,
                  exit_code INTEGER
              );
-             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp DESC);",
+             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp DESC);
+             CREATE TABLE IF NOT EXISTS vault_blobs (
+                 blob_id TEXT PRIMARY KEY,
+                 item_id TEXT NOT NULL,
+                 filename TEXT NOT NULL,
+                 size INTEGER NOT NULL,
+                 sha256 TEXT NOT NULL,
+                 ciphertext BLOB NOT NULL,
+                 FOREIGN KEY (item_id) REFERENCES vault_items(id) ON DELETE CASCADE
+             );
+             CREATE INDEX IF NOT EXISTS idx_blobs_item ON vault_blobs(item_id);",
         )?;
         // F-12: Enforce 0600 permissions on vault.db as well as SQLite WAL/SHM sidecar files
         restrict_db_permissions(path);
@@ -293,7 +306,116 @@ impl VaultStore {
 
         // Sync derived metadata hints from secret payload (never stores secret values in meta!)
         input.meta.has_totp = input.secret.totp.as_ref().is_some_and(|t| !t.secret.trim().is_empty());
+        input.meta.has_ssh_key = input.secret.ssh_key.as_deref().is_some_and(|s| !s.trim().is_empty());
+        input.meta.has_auth_token = input.secret.auth_token.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if let Some(ref fname) = input.meta.ssh_key_filename {
+            input.meta.ssh_key_filename = sanitize_key_filename(fname);
+        }
         input.meta.custom_keys = input.secret.custom_fields.iter().map(|f| f.key.clone()).collect();
+
+        // Prepare uploaded encrypted blobs (validate sizes & compute authoritative SHA-256)
+        struct PreparedBlob {
+            blob_id: String,
+            filename: String,
+            size: usize,
+            sha256: String,
+            is_binary: bool,
+            ciphertext: Vec<u8>,
+        }
+        let mut prepared_blobs: Vec<PreparedBlob> = Vec::with_capacity(input.blob_uploads.len());
+        for upload in &input.blob_uploads {
+            let blob_id = upload.blob_id.trim().to_string();
+            if blob_id.is_empty() || blob_id.len() > 96 {
+                return Err(Error::InvalidInput("invalid blob_id".into()));
+            }
+            let filename = sanitize_key_filename(&upload.filename)
+                .ok_or_else(|| Error::InvalidInput("invalid attachment filename".into()))?;
+            let raw = zeroize::Zeroizing::new(
+                base64_decode(&upload.data_base64)
+                    .map_err(|e| Error::InvalidInput(format!("invalid base64 attachment '{filename}': {e}")))?,
+            );
+            if raw.is_empty() {
+                return Err(Error::InvalidInput(format!("attachment '{filename}' is empty")));
+            }
+            if raw.len() > MAX_ATTACHMENT_BYTES {
+                return Err(Error::InvalidInput(format!(
+                    "attachment '{filename}' exceeds max size of {} MB",
+                    MAX_ATTACHMENT_BYTES / (1024 * 1024)
+                )));
+            }
+            let digest = sha256_hex(&raw);
+            let sha256_short = format!("SHA256:{}", &digest[..16]);
+            let aad = aad_for_blob(&id, &blob_id, &filename, raw.len(), &sha256_short);
+            let ciphertext = encrypt(dek, &aad, &raw)?;
+            prepared_blobs.push(PreparedBlob {
+                blob_id,
+                filename,
+                size: raw.len(),
+                sha256: sha256_short,
+                is_binary: upload.is_binary,
+                ciphertext,
+            });
+        }
+
+        // Load existing blob headers for this item so unchanged attachments keep verified metadata
+        let existing_blobs = self.list_blob_headers(&id)?;
+
+        // Normalize & verify all declared AttachmentMeta entries
+        let mut total_att_bytes: usize = 0;
+        let mut used_aliases: Vec<String> = Vec::new();
+        for att in &mut input.meta.attachments {
+            if let Some(pb) = prepared_blobs.iter().find(|b| b.blob_id == att.blob_id) {
+                att.filename = pb.filename.clone();
+                att.size = pb.size;
+                att.sha256 = pb.sha256.clone();
+                att.is_binary = pb.is_binary;
+            } else if let Some((efname, esize, esha)) = existing_blobs.get(&att.blob_id) {
+                att.filename = efname.clone();
+                att.size = *esize;
+                att.sha256 = esha.clone();
+            } else {
+                return Err(Error::InvalidInput(format!(
+                    "attachment '{}' references missing blob '{}'",
+                    att.filename, att.blob_id
+                )));
+            }
+            total_att_bytes = total_att_bytes.saturating_add(att.size);
+            if total_att_bytes > MAX_ITEM_ATTACHMENTS_BYTES {
+                return Err(Error::InvalidInput(format!(
+                    "total attachments exceed max size of {} MB per item",
+                    MAX_ITEM_ATTACHMENTS_BYTES / (1024 * 1024)
+                )));
+            }
+            if att.field_key.is_none() {
+                let alias = att
+                    .alias
+                    .as_deref()
+                    .and_then(sanitize_attachment_alias)
+                    .unwrap_or_else(|| generate_attachment_alias(&att.filename, &used_aliases));
+                let final_alias = deduplicate_alias(alias, &used_aliases);
+                used_aliases.push(final_alias.clone());
+                att.alias = Some(final_alias);
+            }
+        }
+
+        // Ensure KV file fields only reference blobs present in `meta.attachments`
+        for cf in &mut input.secret.custom_fields {
+            if cf.kind == CustomFieldKind::File {
+                cf.value.clear();
+                let Some(ref bid) = cf.blob_id else {
+                    return Err(Error::InvalidInput(format!(
+                        "file field '{}' is missing blob_id",
+                        cf.key
+                    )));
+                };
+                if !input.meta.attachments.iter().any(|a| &a.blob_id == bid) {
+                    return Err(Error::InvalidInput(format!(
+                        "file field '{}' references unknown attachment '{}'",
+                        cf.key, bid
+                    )));
+                }
+            }
+        }
 
         let now = now_unix();
         let created_at = existing_records
@@ -324,7 +446,8 @@ impl VaultStore {
         let meta_ct = encrypt(dek, &meta_aad, &meta_json)?;
         let secret_ct = encrypt(dek, &secret_aad, &secret_json)?;
 
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO vault_items
                 (id, category, lifecycle, expires_at, ai_visible, ai_policy,
                  created_at, updated_at, meta_ciphertext, secret_ciphertext)
@@ -351,6 +474,41 @@ impl VaultStore {
                 secret_ct,
             ],
         )?;
+
+        for pb in &prepared_blobs {
+            if !envelope.meta.attachments.iter().any(|a| a.blob_id == pb.blob_id) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO vault_blobs (blob_id, item_id, filename, size, sha256, ciphertext)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(blob_id) DO UPDATE SET
+                    filename = excluded.filename,
+                    size = excluded.size,
+                    sha256 = excluded.sha256,
+                    ciphertext = excluded.ciphertext
+                 WHERE vault_blobs.item_id = excluded.item_id",
+                params![
+                    pb.blob_id,
+                    id,
+                    pb.filename,
+                    pb.size as i64,
+                    pb.sha256,
+                    pb.ciphertext,
+                ],
+            )?;
+        }
+
+        // Remove any orphaned blobs belonging to this item that were detached/deleted
+        for existing_bid in existing_blobs.keys() {
+            if !envelope.meta.attachments.iter().any(|a| &a.blob_id == existing_bid) {
+                tx.execute(
+                    "DELETE FROM vault_blobs WHERE blob_id = ?1 AND item_id = ?2",
+                    params![existing_bid, id],
+                )?;
+            }
+        }
+        tx.commit()?;
         restrict_db_permissions(&self.path);
 
         Ok(ItemRecord {
@@ -364,6 +522,79 @@ impl VaultStore {
             updated_at: now,
             meta: envelope.meta,
         })
+    }
+
+    /// Lazily decrypt a single attachment blob and verify its AAD & SHA-256 against authenticated item metadata.
+    pub fn get_blob(
+        &self,
+        dek: &KeyBytes,
+        item_id: &str,
+        expected: &AttachmentMeta,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT filename, size, sha256, ciphertext
+                 FROM vault_blobs WHERE blob_id = ?1 AND item_id = ?2",
+                params![expected.blob_id, item_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("attachment '{}' not found", expected.filename)))?;
+
+        let (filename, size_i64, sha256, ct) = row;
+        let size = size_i64.max(0) as usize;
+        if filename != expected.filename || size != expected.size || sha256 != expected.sha256 {
+            return Err(Error::Crypto(format!(
+                "tamper detected: attachment '{}' metadata mismatch",
+                expected.blob_id
+            )));
+        }
+        let aad = aad_for_blob(item_id, &expected.blob_id, &filename, size, &sha256);
+        let raw = decrypt(dek, &aad, &ct).map_err(|_| {
+            Error::Crypto(format!(
+                "tamper detected: attachment '{}' authentication failed",
+                expected.blob_id
+            ))
+        })?;
+        let actual_sha = format!("SHA256:{}", &sha256_hex(&raw)[..16]);
+        if actual_sha != expected.sha256 {
+            return Err(Error::Crypto(format!(
+                "tamper detected: attachment '{}' digest mismatch",
+                expected.blob_id
+            )));
+        }
+        Ok(raw)
+    }
+
+    fn list_blob_headers(
+        &self,
+        item_id: &str,
+    ) -> Result<std::collections::HashMap<String, (String, usize, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT blob_id, filename, size, sha256 FROM vault_blobs WHERE item_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![item_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?.max(0) as usize,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (bid, fname, size, sha) = row?;
+            map.insert(bid, (fname, size, sha));
+        }
+        Ok(map)
     }
 
     pub fn delete_item(&self, id: &str) -> Result<bool> {
@@ -398,6 +629,7 @@ impl VaultStore {
                 ai_policy: detail.record.ai_policy,
                 meta: detail.record.meta,
                 secret: detail.secret,
+                blob_uploads: Vec::new(),
             },
             existing_records,
         )
@@ -503,6 +735,49 @@ fn aad_for_row(
         i64::from(ai_visible)
     )
     .into_bytes()
+}
+
+fn aad_for_blob(item_id: &str, blob_id: &str, filename: &str, size: usize, sha256: &str) -> Vec<u8> {
+    format!("siphon:blob:v1:{item_id}:{blob_id}:{filename}:{size}:{sha256}").into_bytes()
+}
+
+fn sanitize_attachment_alias(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !out.is_empty() && !prev_sep {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let clean = out.trim_matches('_').chars().take(36).collect::<String>();
+    let clean = clean.trim_end_matches('_').to_string();
+    if clean.len() >= 2 && clean.as_bytes()[0].is_ascii_alphanumeric() {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+fn generate_attachment_alias(filename: &str, taken: &[String]) -> String {
+    let base = sanitize_attachment_alias(filename).unwrap_or_else(|| "file".to_string());
+    deduplicate_alias(base, taken)
+}
+
+fn deduplicate_alias(base: String, taken: &[String]) -> String {
+    if !taken.iter().any(|t| t.eq_ignore_ascii_case(&base)) {
+        return base;
+    }
+    for n in 2..=99 {
+        let cand = format!("{base}_{n}");
+        if !taken.iter().any(|t| t.eq_ignore_ascii_case(&cand)) {
+            return cand;
+        }
+    }
+    format!("{base}_{}", &random_id()[..6])
 }
 
 fn verify_envelope_matches_columns(

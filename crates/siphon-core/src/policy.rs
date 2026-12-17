@@ -121,7 +121,19 @@ pub fn parse_placeholder_inner(inner: &str) -> Option<Placeholder> {
 }
 
 fn is_field_ident(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    if s.is_empty() {
+        return false;
+    }
+    let is_seg = |seg: &str| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    match s.split_once('.') {
+        Some((head, tail)) => is_seg(head) && matches!(tail, "file" | "base64"),
+        None => is_seg(s),
+    }
 }
 
 /// F-01: Environment sanitization — strips loader/runtime/hijack variables from caller_env and
@@ -401,6 +413,16 @@ pub fn resolve_field(
                     return Ok(Zeroizing::new(p.clone()));
                 }
             }
+            if let Some(ref sk) = secret.ssh_key {
+                if !sk.is_empty() {
+                    return Ok(Zeroizing::new(sk.clone()));
+                }
+            }
+            if let Some(ref tok) = secret.auth_token {
+                if !tok.is_empty() {
+                    return Ok(Zeroizing::new(tok.clone()));
+                }
+            }
             if let Some(ref cfg) = secret.totp {
                 return Ok(Zeroizing::new(generate_totp(cfg, now)?.code));
             }
@@ -409,12 +431,70 @@ pub fn resolve_field(
             }
             Err(Error::NotFound(format!("item '{}' has no default value", record.meta.title)))
         }
-        Some("password") | Some("secret") | Some("token") | Some("api_key") | Some("key")
+        Some("ssh_key") => {
+            if let Some(ref sk) = secret.ssh_key {
+                if !sk.is_empty() {
+                    return Ok(Zeroizing::new(sk.clone()));
+                }
+            }
+            if record.category == Category::KeyCert {
+                if let Some(ref p) = secret.primary {
+                    if !p.is_empty() {
+                        return Ok(Zeroizing::new(p.clone()));
+                    }
+                }
+            }
+            Err(Error::NotFound("ssh_key missing".into()))
+        }
+        Some("passphrase") => {
+            if let Some(ref pp) = secret.ssh_passphrase {
+                if !pp.is_empty() {
+                    return Ok(Zeroizing::new(pp.clone()));
+                }
+            }
+            secret
+                .custom_fields
+                .iter()
+                .find(|f| f.key.eq_ignore_ascii_case("passphrase"))
+                .map(|f| Zeroizing::new(f.value.clone()))
+                .ok_or_else(|| Error::NotFound("passphrase missing".into()))
+        }
+        Some("token") | Some("uri") => {
+            if record.category == Category::Infra {
+                if let Some(ref tok) = secret.auth_token {
+                    if !tok.is_empty() {
+                        return Ok(Zeroizing::new(tok.clone()));
+                    }
+                }
+            }
+            secret
+                .primary
+                .clone()
+                .filter(|s| !s.is_empty())
+                .map(Zeroizing::new)
+                .ok_or_else(|| Error::NotFound("primary secret missing".into()))
+        }
+        Some("password") | Some("secret") | Some("api_key") | Some("key")
         | Some("private_key") => secret
             .primary
             .clone()
+            .filter(|s| !s.is_empty())
             .map(Zeroizing::new)
             .ok_or_else(|| Error::NotFound("primary secret missing".into())),
+        Some("jump_host") => record
+            .meta
+            .jump_host
+            .clone()
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new)
+            .ok_or_else(|| Error::NotFound("jump_host missing".into())),
+        Some("protocol") => record
+            .meta
+            .protocol
+            .clone()
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new)
+            .ok_or_else(|| Error::NotFound("protocol missing".into())),
         Some("base64") => {
             let primary = secret
                 .primary

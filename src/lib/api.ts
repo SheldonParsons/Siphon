@@ -15,10 +15,32 @@ export interface TotpConfig {
   algorithm: TotpAlgorithm;
 }
 
+export type CustomFieldKind = "text" | "multiline" | "file";
+
 export interface CustomField {
   key: string;
   value: string;
   is_secret: boolean;
+  kind?: CustomFieldKind;
+  blob_id?: string | null;
+}
+
+export interface AttachmentMeta {
+  blob_id: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  is_binary?: boolean;
+  field_key?: string | null;
+  alias?: string | null;
+  ai_accessible: boolean;
+}
+
+export interface BlobUpload {
+  blob_id: string;
+  filename: string;
+  data_base64: string;
+  is_binary: boolean;
 }
 
 export interface ItemMeta {
@@ -46,12 +68,21 @@ export interface ItemMeta {
   key_fingerprint?: string | null;
   key_bytes?: number | null;
   key_lines?: number | null;
+  protocol?: string | null;
+  jump_host?: string | null;
+  has_ssh_key?: boolean;
+  ssh_key_filename?: string | null;
+  has_auth_token?: boolean;
+  attachments?: AttachmentMeta[];
 }
 
 export interface ItemSecret {
   primary?: string | null;
   totp?: TotpConfig | null;
   custom_fields: CustomField[];
+  ssh_key?: string | null;
+  ssh_passphrase?: string | null;
+  auth_token?: string | null;
 }
 
 export interface ItemRecord {
@@ -80,18 +111,28 @@ export interface ItemInput {
   ai_policy: AiPolicy;
   meta: ItemMeta;
   secret: ItemSecret;
+  blob_uploads?: BlobUpload[];
 }
 
 export interface MaskedCustomField {
   key: string;
   display_value: string;
   is_secret: boolean;
+  kind: CustomFieldKind;
+  blob_id?: string | null;
+  line_count?: number | null;
+  byte_size?: number | null;
 }
 
 export interface ItemMaskedDetail {
   record: ItemRecord;
   has_primary: boolean;
   primary_masked?: string | null;
+  has_ssh_key: boolean;
+  ssh_key_masked?: string | null;
+  has_ssh_passphrase: boolean;
+  has_auth_token: boolean;
+  auth_token_masked?: string | null;
   custom_fields: MaskedCustomField[];
 }
 
@@ -102,6 +143,7 @@ export interface VaultConfig {
   keychain_enabled: boolean;
   guard_high_risk_commands: boolean;
   trust_loopback_proxy: boolean;
+  allow_ai_write: boolean;
 }
 
 export interface BootstrapState {
@@ -131,6 +173,9 @@ export interface AuditEntry {
 
 export interface IntegrationSnippets {
   siphon_bin_path: string;
+  cli_installed: boolean;
+  cli_installed_path?: string | null;
+  cli_in_path: boolean;
   agent_prompt: string;
   claude_code_mcp: string;
   cursor_mcp: string;
@@ -140,6 +185,7 @@ export interface IntegrationSnippets {
 }
 
 export interface ApprovalRequest {
+  kind: "exec" | "ai_write";
   source: string;
   command_summary: string;
   handles: string[];
@@ -147,6 +193,9 @@ export interface ApprovalRequest {
   reason: string;
   allow_grace: boolean;
   tofu_domains: string[];
+  has_ai_plaintext: boolean;
+  write_details: string[];
+  grace_minutes: number;
 }
 
 export interface UpdateInfo {
@@ -180,6 +229,8 @@ export const api = {
   copyItemField: (id: string, fieldKey: string) =>
     invoke<number>("copy_item_field", { id, fieldKey }),
   exportKeyFile: (id: string) => invoke<string>("export_key_file", { id }),
+  exportAttachmentFile: (id: string, blobId: string) =>
+    invoke<string>("export_attachment_file", { id, blobId }),
   patchItemAiMeta: (params: {
     id: string;
     aiVisible: boolean;

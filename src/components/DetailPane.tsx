@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -8,10 +10,12 @@ import {
   Eye,
   EyeOff,
   FileKey2,
+  FileText,
   HelpCircle,
   Info,
   KeyRound,
   MoreHorizontal,
+  Paperclip,
   Pencil,
   Plus,
   RefreshCw,
@@ -26,13 +30,16 @@ import {
 } from "lucide-react";
 import {
   api,
+  AttachmentMeta,
   AuditEntry,
   Category,
   ItemDetail,
   ItemMaskedDetail,
   ItemRecord,
+  MaskedCustomField,
   TotpCode,
 } from "@/lib/api";
+import { fileBadgeLabel, formatFileSize } from "@/lib/files";
 import {
   ACCESS_META,
   accessToBackend,
@@ -109,8 +116,9 @@ export function DetailPane({
   onOpenAudit,
 }: Props) {
   const [masked, setMasked] = useState<ItemMaskedDetail | null>(null);
-  // On-demand plaintext cache keyed by backend fieldKey (`primary`, `cf:0`, ...), cleared when hidden or item switches
+  // On-demand plaintext cache keyed by backend fieldKey (`primary`, `cf:0`, `blob:...`), cleared when hidden or item switches
   const [revealedVals, setRevealedVals] = useState<Record<string, string>>({});
+  const [expandedMultiline, setExpandedMultiline] = useState<Record<string, boolean>>({});
   const [totp, setTotp] = useState<TotpCode | null>(null);
   const [audits, setAudits] = useState<AuditEntry[]>([]);
   const [copiedRef, setCopiedRef] = useState(false);
@@ -127,6 +135,7 @@ export function DetailPane({
 
   useEffect(() => {
     setRevealedVals({});
+    setExpandedMultiline({});
     setTotp(null);
     setAudits([]);
     if (!record) {
@@ -350,6 +359,208 @@ export function DetailPane({
     } catch (e) {
       onToast("复制失败", String(e));
     }
+  };
+
+  const exportAttachment = async (blobId: string, filename: string) => {
+    try {
+      const path = await api.exportAttachmentFile(record.id, blobId);
+      onToast(`已导出 ${filename}`, path);
+    } catch (e) {
+      onToast("导出失败", String(e));
+    }
+  };
+
+  const renderMultilineFieldRow = (key: string, f: MaskedCustomField, idx: number) => {
+    const label = f.key || `字段 ${idx + 1}`;
+    const fieldKey = `cf:${idx}`;
+    const plainValue = f.is_secret ? revealedVals[fieldKey] : f.display_value;
+    const isExpanded = f.is_secret
+      ? revealedVals[fieldKey] !== undefined
+      : Boolean(expandedMultiline[key]);
+    const summaryText = `${f.line_count ?? 1} 行 · ${formatFileSize(f.byte_size ?? 0)}`;
+
+    const handleToggle = () => {
+      if (f.is_secret) {
+        toggleReveal(fieldKey);
+      } else {
+        setExpandedMultiline((prev) => ({ ...prev, [key]: !prev[key] }));
+      }
+    };
+
+    return (
+      <div key={key} className="group px-4 py-3 border-b border-line last:border-b-0">
+        <div className="flex items-center gap-3">
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-sm text-ink-2 font-mono">{label}</span>
+              <span className="px-1.5 py-0.5 rounded bg-window border border-line text-[11px] text-ink-3 tabular">
+                多行 · {summaryText}
+              </span>
+            </div>
+            {!isExpanded && (
+              <div className="text-xs text-ink-3 mt-1 truncate">
+                {f.is_secret ? "保密多行内容已折叠，点击右侧眼睛展开查看" : "多行内容已折叠，点击展开查看"}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-0.5 opacity-70 group-hover:opacity-100 transition shrink-0">
+            <button
+              type="button"
+              onClick={handleToggle}
+              title={isExpanded ? "收起" : "展开查看"}
+              aria-label={isExpanded ? "收起" : "展开查看"}
+              className={PLAIN_ICON_BTN_CLS}
+            >
+              {f.is_secret ? (
+                isExpanded ? <EyeOff className="size-4" /> : <Eye className="size-4" />
+              ) : isExpanded ? (
+                <ChevronDown className="size-4" />
+              ) : (
+                <ChevronRight className="size-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => copyFromDaemon(fieldKey, `已复制 ${label}`)}
+              title="复制完整多行内容"
+              aria-label="复制"
+              className={PLAIN_ICON_BTN_CLS}
+            >
+              <Copy className="size-4" />
+            </button>
+          </div>
+        </div>
+        {isExpanded && plainValue !== undefined && (
+          <pre className="mt-2.5 p-3 rounded-xl bg-window border border-line font-mono text-xs text-ink leading-relaxed max-h-56 overflow-auto whitespace-pre select-all">
+            {plainValue}
+          </pre>
+        )}
+      </div>
+    );
+  };
+
+  const renderAttachmentRow = (att: AttachmentMeta, fieldLabel?: string) => {
+    const previewKey = `blob:${att.blob_id}`;
+    const previewText = revealedVals[previewKey];
+    const canPreview = !att.is_binary && att.size <= 512 * 1024;
+    const aiKey = fieldLabel || att.alias;
+    const showAiHint = access !== "off" && att.ai_accessible && Boolean(aiKey);
+    return (
+      <div
+        key={`att-${att.blob_id}`}
+        className="group px-4 py-3 border-b border-line last:border-b-0"
+      >
+        <div className="flex items-start gap-3">
+          <span className="size-9 rounded-lg bg-window border border-line grid place-items-center text-ink-2 shrink-0 mt-0.5">
+            {att.is_binary ? <FileKey2 className="size-4" /> : <FileText className="size-4" />}
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              {fieldLabel && (
+                <span className="text-sm text-ink-2 font-mono">{fieldLabel}</span>
+              )}
+              <span className="px-2 py-0.5 rounded-md bg-window border border-line font-mono text-xs text-ink truncate max-w-[260px]">
+                {att.filename}
+              </span>
+              {!att.ai_accessible && access !== "off" && (
+                <span className="px-1.5 py-0.5 rounded bg-window border border-line text-[11px] text-ink-3">
+                  仅自己可见
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-ink-3 mt-1 flex items-center gap-1.5 flex-wrap">
+              <span>{fileBadgeLabel(att.filename, att.is_binary)}</span>
+              <span>·</span>
+              <span className="tabular">{formatFileSize(att.size)}</span>
+              {att.sha256 && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono">{att.sha256}</span>
+                </>
+              )}
+            </div>
+            {showAiHint && aiKey && (
+              <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px] text-ink-3">
+                <span>AI 引用：</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCopy(
+                      `{{${effectiveRef}.${aiKey}.file}}`,
+                      `已复制 {{${effectiveRef}.${aiKey}.file}}`,
+                      false
+                    )
+                  }
+                  className="font-mono px-1.5 py-0.5 rounded bg-window border border-line text-ink-2 hover:text-accent-ink hover:border-accent-line cursor-pointer transition"
+                  title="点击复制临时文件引用（0600 落盘、用完即覆零销毁）"
+                >
+                  {`{{${effectiveRef}.${aiKey}.file}}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCopy(
+                      `{{${effectiveRef}.${aiKey}.base64}}`,
+                      `已复制 {{${effectiveRef}.${aiKey}.base64}}`,
+                      false
+                    )
+                  }
+                  className="font-mono px-1.5 py-0.5 rounded bg-window border border-line text-ink-2 hover:text-accent-ink hover:border-accent-line cursor-pointer transition"
+                  title="点击复制 Base64 环境变量引用"
+                >
+                  {`{{${effectiveRef}.${aiKey}.base64}}`}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-0.5 opacity-70 group-hover:opacity-100 transition shrink-0">
+            {canPreview && (
+              <button
+                type="button"
+                onClick={() => toggleReveal(previewKey)}
+                title={previewText !== undefined ? "隐藏内容" : "查看文本内容"}
+                aria-label={previewText !== undefined ? "隐藏内容" : "查看文本内容"}
+                className={PLAIN_ICON_BTN_CLS}
+              >
+                {previewText !== undefined ? (
+                  <EyeOff className="size-4" />
+                ) : (
+                  <Eye className="size-4" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                copyFromDaemon(
+                  att.is_binary ? `blob_b64:${att.blob_id}` : `blob_text:${att.blob_id}`,
+                  att.is_binary ? `已复制 ${att.filename} 的 Base64` : `已复制 ${att.filename} 内容`
+                )
+              }
+              title={att.is_binary ? "复制 Base64" : "复制文件内容"}
+              aria-label="复制"
+              className={PLAIN_ICON_BTN_CLS}
+            >
+              <Copy className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => exportAttachment(att.blob_id, att.filename)}
+              title="导出原文件到下载目录（0600）"
+              aria-label="导出文件"
+              className={PLAIN_ICON_BTN_CLS}
+            >
+              <Download className="size-4" />
+            </button>
+          </div>
+        </div>
+        {previewText !== undefined && (
+          <pre className="mt-2.5 p-3 rounded-xl bg-window border border-line font-mono text-xs text-ink leading-relaxed max-h-56 overflow-auto whitespace-pre select-all">
+            {previewText}
+          </pre>
+        )}
+      </div>
+    );
   };
 
   const openExternal = (rawUrl: string) => {
@@ -669,21 +880,142 @@ export function DetailPane({
         break;
       }
 
-      case "infra":
+      case "infra": {
         if (meta.host) {
           const addr = meta.port ? `${meta.host}:${meta.port}` : meta.host;
-          rows.push(renderFieldRow("host", "主机地址", addr, { mono: true }));
+          const protoTag = meta.protocol ? meta.protocol.toUpperCase() : undefined;
+          rows.push(
+            renderFieldRow("host", protoTag ? `主机地址（${protoTag}）` : "主机地址", addr, {
+              mono: true,
+            })
+          );
         }
         if (meta.username) {
           rows.push(renderFieldRow("username", "用户名", meta.username, { mono: false }));
         }
         if (primaryMasked) {
           rows.push(
-            renderFieldRow("primary", "密码或私钥", primaryMasked, {
+            renderFieldRow("primary", "登录密码", primaryMasked, {
               isSecret: true,
               backendFieldKey: "primary",
             })
           );
+        }
+        if (masked?.has_ssh_key) {
+          const plainSsh = revealedVals["ssh_key"];
+          rows.push(
+            <div key="infra-ssh-key" className="group px-4 py-3.5 border-b border-line last:border-b-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                    <span className="text-sm text-ink-2">SSH 私钥</span>
+                    {meta.ssh_key_filename && (
+                      <span className="px-2 py-0.5 rounded-md bg-window border border-line font-mono text-xs text-ink">
+                        {meta.ssh_key_filename}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-sm font-medium text-ink">
+                    {masked.ssh_key_masked || "已保存 SSH 私钥"}
+                  </div>
+                  {access !== "off" && (
+                    <div className="mt-1 text-xs text-ink-3">
+                      AI 可用 <span className="font-mono text-ink-2">{`{{${effectiveRef}.file}}`}</span>{" "}
+                      注入临时 0600 私钥文件（命令结束自动销毁）
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-0.5 opacity-70 group-hover:opacity-100 transition shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleReveal("ssh_key")}
+                    title={plainSsh !== undefined ? "隐藏私钥" : "查看私钥"}
+                    aria-label={plainSsh !== undefined ? "隐藏私钥" : "查看私钥"}
+                    className={PLAIN_ICON_BTN_CLS}
+                  >
+                    {plainSsh !== undefined ? (
+                      <EyeOff className="size-4" />
+                    ) : (
+                      <Eye className="size-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyFromDaemon("ssh_key", "已复制 SSH 私钥")}
+                    title="复制 SSH 私钥"
+                    aria-label="复制 SSH 私钥"
+                    className={PLAIN_ICON_BTN_CLS}
+                  >
+                    <Copy className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const path = await api.exportKeyFile(record.id);
+                        onToast("已导出 SSH 私钥（0600）", path);
+                      } catch (e) {
+                        onToast("导出失败", String(e));
+                      }
+                    }}
+                    title="导出 SSH 私钥文件（0600）"
+                    aria-label="导出 SSH 私钥文件"
+                    className={PLAIN_ICON_BTN_CLS}
+                  >
+                    <Download className="size-4" />
+                  </button>
+                </div>
+              </div>
+              {plainSsh !== undefined && (
+                <pre className="mt-3 p-3 rounded-xl bg-window border border-line font-mono text-xs text-ink leading-relaxed max-h-56 overflow-auto whitespace-pre select-all">
+                  {plainSsh}
+                </pre>
+              )}
+            </div>
+          );
+          if (masked.has_ssh_passphrase) {
+            rows.push(
+              renderFieldRow("infra-passphrase", "私钥密码短语 Passphrase", "••••••••••••", {
+                isSecret: true,
+                backendFieldKey: "ssh_passphrase",
+              })
+            );
+          }
+          if (meta.public_key) {
+            rows.push(
+              <div key="infra-pubkey" className="group px-4 py-3 border-b border-line last:border-b-0">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-sm text-ink-2">SSH 公钥</span>
+                  <button
+                    type="button"
+                    onClick={() => copyFromDaemon("public_key", "已复制公钥")}
+                    title="复制公钥"
+                    aria-label="复制公钥"
+                    className={PLAIN_ICON_BTN_CLS}
+                  >
+                    <Copy className="size-4" />
+                  </button>
+                </div>
+                <pre className="font-mono text-xs text-ink leading-relaxed max-h-20 overflow-auto whitespace-pre-wrap break-all select-all">
+                  {meta.public_key}
+                </pre>
+              </div>
+            );
+          }
+        }
+        if (masked?.has_auth_token && masked.auth_token_masked) {
+          rows.push(
+            renderFieldRow("infra-token", "连接串 / 访问令牌", masked.auth_token_masked, {
+              isSecret: true,
+              backendFieldKey: "auth_token",
+            })
+          );
+        }
+        if (meta.has_totp) {
+          rows.push(renderTotpRow());
+        }
+        if (meta.jump_host) {
+          rows.push(renderFieldRow("jump-host", "跳板机 / ProxyJump", meta.jump_host, { mono: true }));
         }
         if (meta.mac_address) {
           rows.push(renderFieldRow("mac", "MAC 地址", meta.mac_address, { mono: true }));
@@ -695,6 +1027,7 @@ export function DetailPane({
           rows.push(renderFieldRow("url", "管理网址", meta.url, { mono: false, url: true }));
         }
         break;
+      }
 
       case "kv":
         if (primaryMasked) {
@@ -706,6 +1039,17 @@ export function DetailPane({
           );
         }
         customFields.forEach((f, idx) => {
+          if (f.kind === "file" && f.blob_id) {
+            const att = meta.attachments?.find((a) => a.blob_id === f.blob_id);
+            if (att) {
+              rows.push(renderAttachmentRow(att, f.key || `文件 ${idx + 1}`));
+              return;
+            }
+          }
+          if (f.kind === "multiline") {
+            rows.push(renderMultilineFieldRow(`kv-${idx}`, f, idx));
+            return;
+          }
           rows.push(
             renderFieldRow(`kv-${idx}`, f.key || `字段 ${idx + 1}`, f.display_value, {
               isSecret: f.is_secret,
@@ -927,7 +1271,8 @@ export function DetailPane({
                 复制账号和密码
               </button>
             )}
-            {record.category === "kv" && (masked?.custom_fields?.length ?? 0) > 0 && (
+            {record.category === "kv" &&
+              (masked?.custom_fields?.some((f) => f.kind !== "file") ?? false) && (
               <button
                 type="button"
                 onClick={() => copyFromDaemon("kv_env", "已复制为 .env 格式")}
@@ -967,6 +1312,28 @@ export function DetailPane({
           </div>
           <div className="rounded-2xl bg-group">{renderCredentials()}</div>
         </section>
+
+        {/* Section 1.5: Universal Encrypted Attachments */}
+        {(() => {
+          const generalAtts = (meta.attachments ?? []).filter((a) => !a.field_key);
+          if (generalAtts.length === 0) return null;
+          return (
+            <section>
+              <div className="flex items-center gap-2 mb-2.5">
+                <Paperclip className="size-4 text-ink-2" />
+                <h3 className="text-md font-semibold text-ink">
+                  {record.category === "infra" ? "证书与配置文件" : "加密文件"}
+                </h3>
+                <span className="text-xs text-ink-3 tabular">
+                  {generalAtts.length} 个文件 · 独立加密保存在 Siphon
+                </span>
+              </div>
+              <div className="rounded-2xl bg-group">
+                {generalAtts.map((att) => renderAttachmentRow(att))}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Section 2: AI Access */}
         <section>

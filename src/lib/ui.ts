@@ -42,13 +42,13 @@ export const CATEGORIES: Record<
   },
   infra: {
     label: "服务器与设备",
-    desc: "主机、数据库、SSH、路由器",
-    example: "IP、端口、账号",
+    desc: "SSH、数据库、跳板机与设备凭据",
+    example: "密码、SSH 私钥、2FA、连接串",
   },
   kv: {
     label: "其他密钥",
-    desc: "任意的名称 = 值，适合环境变量",
-    example: "支持粘贴 .env",
+    desc: "组合配置：单行 / 多行文本与加密文件",
+    example: ".env、Base64、.p8 / .p12",
   },
 };
 

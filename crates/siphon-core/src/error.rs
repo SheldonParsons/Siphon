@@ -11,6 +11,7 @@ pub enum Error {
     DuplicateHandle(String),
     InvalidInput(String),
     PolicyDenied(String),
+    AiWriteDisabled(String),
     ApprovalRequired(String),
     DomainBlocked(String),
     Crypto(String),
@@ -30,6 +31,7 @@ impl Error {
             Self::DuplicateHandle(_) => "DUPLICATE_HANDLE",
             Self::InvalidInput(_) => "INVALID_INPUT",
             Self::PolicyDenied(_) => "POLICY_DENIED",
+            Self::AiWriteDisabled(_) => "AI_WRITE_DISABLED",
             Self::ApprovalRequired(_) => "APPROVAL_REQUIRED",
             Self::DomainBlocked(_) => "DOMAIN_BLOCKED",
             Self::Crypto(_) => "CRYPTO_ERROR",
@@ -51,6 +53,7 @@ impl fmt::Display for Error {
             | Self::DuplicateHandle(m)
             | Self::InvalidInput(m)
             | Self::PolicyDenied(m)
+            | Self::AiWriteDisabled(m)
             | Self::ApprovalRequired(m)
             | Self::DomainBlocked(m)
             | Self::Crypto(m)

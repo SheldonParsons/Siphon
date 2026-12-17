@@ -1,3 +1,4 @@
+pub mod ai_write;
 pub mod backup;
 pub mod crypto;
 pub mod db;
@@ -167,7 +168,11 @@ mod tests {
                 primary: Some("sk-secret-value-123".into()),
                 totp: None,
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         })
         .unwrap();
 
@@ -187,7 +192,11 @@ mod tests {
                 primary: Some("bank-secret-999".into()),
                 totp: None,
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         })
         .unwrap();
 
@@ -208,7 +217,11 @@ mod tests {
                 primary: Some("literal_{{openai_key}}_end".into()),
                 totp: None,
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         })
         .unwrap();
 
@@ -504,7 +517,11 @@ mod tests {
                 primary: Some("sk-confirm-demo-9999".into()),
                 totp: None,
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         })
         .unwrap();
         svc.set_approval_handler(Box::new(|_| ApprovalDecision::AllowAlways));
@@ -606,7 +623,11 @@ mod tests {
                     primary: Some("sk-volc-tofu-secret".into()),
                     totp: None,
                     custom_fields: vec![],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
                 },
+                blob_uploads: vec![],
             })
             .unwrap();
 
@@ -693,7 +714,11 @@ mod tests {
                     primary: Some("tok-private-secret".into()),
                     totp: None,
                     custom_fields: vec![],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
                 },
+                blob_uploads: vec![],
             })
             .unwrap();
         }
@@ -770,7 +795,11 @@ mod tests {
                     primary: Some("sk-secret-123456".into()),
                     totp: None,
                     custom_fields: vec![],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
                 },
+                blob_uploads: vec![],
             })
             .unwrap();
 
@@ -799,7 +828,11 @@ mod tests {
                     algorithm: TotpAlgorithm::Sha1,
                 }),
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         })
         .unwrap();
 
@@ -826,7 +859,11 @@ mod tests {
                     primary: Some("volc-secret-999".into()),
                     totp: None,
                     custom_fields: vec![],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
                 },
+                blob_uploads: vec![],
             })
             .unwrap();
         let cn_handle = cn_item.meta.handle.as_deref().unwrap();
@@ -959,8 +996,14 @@ mod tests {
                         key: "passphrase".into(),
                         value: "ssh-pass-phrase-88".into(),
                         is_secret: true,
+                        kind: CustomFieldKind::Text,
+                        blob_id: None,
                     }],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
                 },
+                blob_uploads: vec![],
             })
             .unwrap();
 
@@ -1045,7 +1088,11 @@ mod tests {
                     primary: Some(p12_b64.clone()),
                     totp: None,
                     custom_fields: vec![],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
                 },
+                blob_uploads: vec![],
             })
             .unwrap();
         assert_eq!(p12_rec.meta.key_format.as_deref(), Some("PKCS#12 (.p12)"));
@@ -1086,9 +1133,717 @@ mod tests {
                 primary: Some(huge),
                 totp: None,
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         });
         assert!(matches!(too_big, Err(Error::InvalidInput(_))));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vault_blobs_multi_auth_infra_kv_files_and_backup_roundtrip() {
+        #[cfg(unix)]
+        let (safe_bin, sys_path) = ("/bin/echo", "/usr/bin:/bin");
+        #[cfg(windows)]
+        let (safe_bin, sys_path) = (r"C:\Windows\System32\where.exe", r"C:\Windows\System32");
+
+        let dir = std::env::temp_dir().join(format!("siphon-blobs-{}", crypto::random_id()));
+        let db = dir.join("vault.db");
+
+        let mut svc = VaultService::open(&db).unwrap();
+        svc.init("blobs-pass-99").unwrap();
+        let mut cfg = svc.config().clone();
+        cfg.keychain_enabled = false;
+        cfg.guard_high_risk_commands = false;
+        svc.update_config(cfg).unwrap();
+
+        // 1. App Store Connect KV bundle: single-line + multiline Base64 + .p8 file + binary .p12 file + private recovery file
+        let p8_text = "-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgDemoP8SecretLine123456\n-----END PRIVATE KEY-----\n";
+        let p12_raw: Vec<u8> = vec![0x30, 0x82, 0x01, 0x02, 0x00, 0xfe, 0xed, 0xfa, 0xce, 0x42];
+        let p12_b64 = redact::base64_encode(&p12_raw, false, true);
+        let multiline_b64 = "MIIEowIBAAKCAQEASecretLineOne1234567890\nSecretLineTwoABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let bid_p8 = "blob-asc-p8".to_string();
+        let bid_p12 = "blob-asc-p12".to_string();
+        let bid_priv = "blob-asc-priv".to_string();
+
+        let kv_rec = svc
+            .upsert_item(ItemInput {
+                id: None,
+                category: Category::Kv,
+                lifecycle: Lifecycle::LongTerm,
+                expires_at: None,
+                ai_visible: true,
+                ai_policy: AiPolicy::Silent,
+                meta: ItemMeta {
+                    title: "App Store Connect".into(),
+                    handle: Some("asc_prod_123456".into()),
+                    attachments: vec![
+                        AttachmentMeta {
+                            blob_id: bid_p8.clone(),
+                            filename: "AuthKey_AB12CD.p8".into(),
+                            size: 0,
+                            sha256: String::new(),
+                            is_binary: false,
+                            field_key: Some("AUTH_KEY_P8".into()),
+                            alias: None,
+                            ai_accessible: true,
+                        },
+                        AttachmentMeta {
+                            blob_id: bid_p12.clone(),
+                            filename: "Distribution.p12".into(),
+                            size: 0,
+                            sha256: String::new(),
+                            is_binary: true,
+                            field_key: Some("DIST_P12".into()),
+                            alias: None,
+                            ai_accessible: true,
+                        },
+                        AttachmentMeta {
+                            blob_id: bid_priv.clone(),
+                            filename: "recovery-codes.txt".into(),
+                            size: 0,
+                            sha256: String::new(),
+                            is_binary: false,
+                            field_key: None,
+                            alias: Some("recovery_codes".into()),
+                            ai_accessible: false,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                secret: ItemSecret {
+                    primary: None,
+                    totp: None,
+                    custom_fields: vec![
+                        CustomField {
+                            key: "KEY_ID".into(),
+                            value: "AB12CD34EF".into(),
+                            is_secret: false,
+                            kind: CustomFieldKind::Text,
+                            blob_id: None,
+                        },
+                        CustomField {
+                            key: "CERT_B64".into(),
+                            value: multiline_b64.into(),
+                            is_secret: true,
+                            kind: CustomFieldKind::Multiline,
+                            blob_id: None,
+                        },
+                        CustomField {
+                            key: "AUTH_KEY_P8".into(),
+                            value: String::new(),
+                            is_secret: true,
+                            kind: CustomFieldKind::File,
+                            blob_id: Some(bid_p8.clone()),
+                        },
+                        CustomField {
+                            key: "DIST_P12".into(),
+                            value: String::new(),
+                            is_secret: true,
+                            kind: CustomFieldKind::File,
+                            blob_id: Some(bid_p12.clone()),
+                        },
+                    ],
+                    ssh_key: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
+                },
+                blob_uploads: vec![
+                    BlobUpload {
+                        blob_id: bid_p8.clone(),
+                        filename: "AuthKey_AB12CD.p8".into(),
+                        data_base64: redact::base64_encode(p8_text.as_bytes(), false, true),
+                        is_binary: false,
+                    },
+                    BlobUpload {
+                        blob_id: bid_p12.clone(),
+                        filename: "Distribution.p12".into(),
+                        data_base64: p12_b64.clone(),
+                        is_binary: true,
+                    },
+                    BlobUpload {
+                        blob_id: bid_priv.clone(),
+                        filename: "recovery-codes.txt".into(),
+                        data_base64: redact::base64_encode(b"RECOVERY-9999", false, true),
+                        is_binary: false,
+                    },
+                ],
+            })
+            .unwrap();
+
+        assert_eq!(kv_rec.meta.attachments.len(), 3);
+        assert_eq!(kv_rec.meta.attachments[0].size, p8_text.len());
+        assert_eq!(kv_rec.meta.attachments[1].size, p12_raw.len());
+
+        // AI view advertises AUTH_KEY_P8.file, DIST_P12.base64, KEY_ID, CERT_B64, but NOT ai_accessible=false attachment
+        let ai_views = svc.list_ai_credentials().unwrap();
+        let asc_view = ai_views.iter().find(|v| v.handle == "asc_prod_123456").unwrap();
+        for f in ["KEY_ID", "CERT_B64", "AUTH_KEY_P8.file", "AUTH_KEY_P8.base64", "DIST_P12.file", "DIST_P12.base64"] {
+            assert!(asc_view.available_fields.iter().any(|x| x == f), "missing {f}");
+        }
+        assert!(!asc_view.available_fields.iter().any(|x| x.contains("recovery_codes")));
+
+        // Inject {{asc_prod_123456.AUTH_KEY_P8.file}}, {{asc_prod_123456.DIST_P12.base64}}, and {{asc_prod_123456.CERT_B64}}
+        let eph_p8_path: std::path::PathBuf;
+        {
+            let prep = svc
+                .prepare_exec(
+                    "cli",
+                    safe_bin,
+                    &["{{asc_prod_123456.AUTH_KEY_P8.file}}".into()],
+                    &[
+                        ("APPLE_CERT".into(), "{{asc_prod_123456.DIST_P12.base64}}".into()),
+                        ("MULTI_B64".into(), "{{asc_prod_123456.CERT_B64}}".into()),
+                        ("KEY_ID".into(), "{{asc_prod_123456.KEY_ID}}".into()),
+                    ],
+                    vec![("PATH".into(), sys_path.into())],
+                    None,
+                )
+                .unwrap();
+            eph_p8_path = prep.ephemeral_files[0].clone();
+            assert_eq!(std::fs::read(&eph_p8_path).unwrap(), p8_text.as_bytes());
+            assert_eq!(prep.env[0].1.as_str(), p12_b64);
+            assert_eq!(prep.env[1].1.as_str(), multiline_b64);
+            assert_eq!(prep.env[2].1.as_str(), "AB12CD34EF");
+
+            // Redacts leaked P8 body, leaked multiline line, and leaked P12 base64, while keeping non-secret KEY_ID
+            let (out, cnt) = prep.redactor.redact_str(&format!(
+                "id=AB12CD34EF p8=MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgDemoP8SecretLine123456 m=SecretLineTwoABCDEFGHIJKLMNOPQRSTUVWXYZ b64={p12_b64}"
+            ));
+            assert!(cnt >= 3);
+            assert!(out.contains("id=AB12CD34EF"));
+            assert!(!out.contains("DemoP8SecretLine123456"));
+            assert!(!out.contains("SecretLineTwoABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+            assert!(!out.contains(&p12_b64));
+        }
+        assert!(!eph_p8_path.exists());
+
+        // ai_accessible = false attachment MUST be rejected for AI execution
+        let denied_att = svc.prepare_exec(
+            "cli",
+            safe_bin,
+            &["{{asc_prod_123456.recovery_codes.file}}".into()],
+            &[],
+            vec![("PATH".into(), sys_path.into())],
+            None,
+        );
+        assert!(matches!(denied_att, Err(Error::PolicyDenied(_))));
+
+        // 2. Multi-auth Infra server: password + SSH key + passphrase + TOTP + token + jump_host + CA cert attachment
+        let srv_ssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nInfraServerSSHKeyBodySecretLine9876543210\n-----END OPENSSH PRIVATE KEY-----\n";
+        let ca_pem = "-----BEGIN CERTIFICATE-----\nDemoCaCertBody1234567890\n-----END CERTIFICATE-----\n";
+        let bid_ca = "blob-srv-ca".to_string();
+        let srv_rec = svc
+            .upsert_item(ItemInput {
+                id: None,
+                category: Category::Infra,
+                lifecycle: Lifecycle::LongTerm,
+                expires_at: None,
+                ai_visible: true,
+                ai_policy: AiPolicy::Silent,
+                meta: ItemMeta {
+                    title: "Prod Bastion Server".into(),
+                    handle: Some("prod_srv_654321".into()),
+                    protocol: Some("ssh".into()),
+                    host: Some("10.0.1.25".into()),
+                    port: Some(22),
+                    username: Some("deploy".into()),
+                    jump_host: Some("jump@bastion.corp.local:2222".into()),
+                    ssh_key_filename: Some("prod_deploy.pem".into()),
+                    attachments: vec![AttachmentMeta {
+                        blob_id: bid_ca.clone(),
+                        filename: "corp-ca.crt".into(),
+                        size: 0,
+                        sha256: String::new(),
+                        is_binary: false,
+                        field_key: None,
+                        alias: Some("corp_ca".into()),
+                        ai_accessible: true,
+                    }],
+                    ..Default::default()
+                },
+                secret: ItemSecret {
+                    primary: Some("SudoPass#2026".into()),
+                    ssh_key: Some(srv_ssh.into()),
+                    ssh_passphrase: Some("KeyPass#2026".into()),
+                    auth_token: Some("postgres://deploy:pw@10.0.1.25:5432/app".into()),
+                    totp: Some(TotpConfig {
+                        secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+                        issuer: Some("Bastion".into()),
+                        account: Some("deploy".into()),
+                        digits: 6,
+                        period: 30,
+                        algorithm: TotpAlgorithm::Sha1,
+                    }),
+                    custom_fields: vec![],
+                },
+                blob_uploads: vec![BlobUpload {
+                    blob_id: bid_ca.clone(),
+                    filename: "corp-ca.crt".into(),
+                    data_base64: redact::base64_encode(ca_pem.as_bytes(), false, true),
+                    is_binary: false,
+                }],
+            })
+            .unwrap();
+        assert!(srv_rec.meta.has_ssh_key);
+        assert!(srv_rec.meta.has_auth_token);
+        assert!(srv_rec.meta.has_totp);
+
+        {
+            let prep_srv = svc
+                .prepare_exec(
+                    "cli",
+                    safe_bin,
+                    &[
+                        "{{prod_srv_654321.file}}".into(),
+                        "{{prod_srv_654321.corp_ca.file}}".into(),
+                        "{{prod_srv_654321.jump_host}}".into(),
+                    ],
+                    &[
+                        ("PW".into(), "{{prod_srv_654321.password}}".into()),
+                        ("PP".into(), "{{prod_srv_654321.passphrase}}".into()),
+                        ("URI".into(), "{{prod_srv_654321.token}}".into()),
+                        ("OTP".into(), "{{prod_srv_654321.totp}}".into()),
+                    ],
+                    vec![("PATH".into(), sys_path.into())],
+                    None,
+                )
+                .unwrap();
+            assert_eq!(prep_srv.ephemeral_files.len(), 2);
+            assert_eq!(std::fs::read(&prep_srv.ephemeral_files[0]).unwrap(), srv_ssh.as_bytes());
+            assert_eq!(std::fs::read(&prep_srv.ephemeral_files[1]).unwrap(), ca_pem.as_bytes());
+            assert_eq!(prep_srv.args[2].as_str(), "jump@bastion.corp.local:2222");
+            assert_eq!(prep_srv.env[0].1.as_str(), "SudoPass#2026");
+            assert_eq!(prep_srv.env[1].1.as_str(), "KeyPass#2026");
+            assert_eq!(prep_srv.env[2].1.as_str(), "postgres://deploy:pw@10.0.1.25:5432/app");
+            assert_eq!(prep_srv.env[3].1.len(), 6);
+        }
+
+        // 3. Encrypted backup + restore into a brand new vault preserves ALL vault_blobs byte-for-byte!
+        let backup_json = svc.export_backup("backup-blobs-pw99").unwrap();
+        let db2 = dir.join("vault_restored.db");
+        let mut svc2 = VaultService::open(&db2).unwrap();
+        svc2.init("restored-master-99").unwrap();
+        let imported = svc2.import_backup(&backup_json, "backup-blobs-pw99", true).unwrap();
+        assert_eq!(imported, 2);
+        let restored_kv = svc2
+            .list_records()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.meta.handle.as_deref() == Some("asc_prod_123456"))
+            .unwrap();
+        let restored_p12_att = restored_kv
+            .meta
+            .attachments
+            .iter()
+            .find(|a| a.filename == "Distribution.p12")
+            .unwrap();
+        let (_, restored_p12_bytes) = svc2.get_blob_bytes(&restored_kv.id, &restored_p12_att.blob_id).unwrap();
+        assert_eq!(restored_p12_bytes.as_slice(), p12_raw.as_slice());
+
+        // 4. Direct SQLite tampering on `vault_blobs` MUST fail AEAD authentication!
+        {
+            let raw_conn = rusqlite::Connection::open(&db2).unwrap();
+            raw_conn
+                .execute(
+                    "UPDATE vault_blobs SET ciphertext = X'deadbeef' WHERE blob_id = ?1",
+                    rusqlite::params![restored_p12_att.blob_id],
+                )
+                .unwrap();
+        }
+        let tampered = svc2.get_blob_bytes(&restored_kv.id, &restored_p12_att.blob_id);
+        assert!(matches!(tampered, Err(Error::Crypto(_))));
+
+        // 5. Deleting item cascades & cleans up all `vault_blobs` rows
+        assert!(svc.delete_item(&kv_rec.id).unwrap());
+        let raw_conn1 = rusqlite::Connection::open(&db).unwrap();
+        let leftover: i64 = raw_conn1
+            .query_row(
+                "SELECT COUNT(*) FROM vault_blobs WHERE item_id = ?1",
+                rusqlite::params![kv_rec.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftover, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_write_gate_15m_batch_grace_and_escalation_guards() {
+        let dir = std::env::temp_dir().join(format!("siphon-aiw-{}", crypto::random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+
+        let mut svc = VaultService::open(&db).unwrap();
+        svc.init("ai-write-pass-99").unwrap();
+        assert!(svc.config().allow_ai_write, "allow_ai_write must default to true");
+
+        let prompts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p_cnt = prompts.clone();
+        svc.set_approval_handler(Box::new(move |_| {
+            p_cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ApprovalDecision::AllowOnce
+        }));
+
+        // 1. When turned OFF in settings: MUST reject immediately with AiWriteDisabled & ZERO popups
+        let mut cfg_off = svc.config().clone();
+        cfg_off.keychain_enabled = false;
+        cfg_off.allow_ai_write = false;
+        svc.update_config(cfg_off).unwrap();
+
+        let disabled_res = svc.evaluate_ai_create(
+            "mcp",
+            AiCreateCredentialReq {
+                title: "Blocked".into(),
+                category: Category::ApiKey,
+                primary: Some("sk-should-not-save".into()),
+                primary_source_path: None,
+                generate_secret: None,
+                username: None,
+                url: None,
+                provider: None,
+                host: None,
+                port: None,
+                protocol: None,
+                jump_host: None,
+                ssh_key: None,
+                ssh_key_source_path: None,
+                ssh_passphrase: None,
+                auth_token: None,
+                public_key: None,
+                totp_secret: None,
+                ttl_seconds: None,
+                allowed_domains: vec![],
+                ai_description: None,
+                notes: None,
+                fields: vec![],
+                env_file_path: None,
+                attachment_paths: vec![],
+                ai_policy: None,
+            },
+        );
+        assert!(matches!(disabled_res, Err(Error::AiWriteDisabled(_))));
+        assert_eq!(prompts.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Enable allow_ai_write and seed a private item + a Confirm item
+        let mut cfg = svc.config().clone();
+        cfg.keychain_enabled = false;
+        cfg.allow_ai_write = true;
+        svc.update_config(cfg).unwrap();
+
+        svc.upsert_item(ItemInput {
+            id: None,
+            category: Category::Login,
+            lifecycle: Lifecycle::LongTerm,
+            expires_at: None,
+            ai_visible: false,
+            ai_policy: AiPolicy::Deny,
+            meta: ItemMeta {
+                title: "Private Bank".into(),
+                handle: Some("priv_bank_111111".into()),
+                ..Default::default()
+            },
+            secret: ItemSecret {
+                primary: Some("bank-pw-secret".into()),
+                totp: None,
+                custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
+            },
+            blob_uploads: vec![],
+        })
+        .unwrap();
+
+        svc.upsert_item(ItemInput {
+            id: None,
+            category: Category::ApiKey,
+            lifecycle: Lifecycle::LongTerm,
+            expires_at: None,
+            ai_visible: true,
+            ai_policy: AiPolicy::Confirm,
+            meta: ItemMeta {
+                title: "Confirm Key".into(),
+                handle: Some("confirm_key_222222".into()),
+                allowed_domains: vec!["api.openai.com".into()],
+                ..Default::default()
+            },
+            secret: ItemSecret {
+                primary: Some("sk-confirm-999".into()),
+                totp: None,
+                custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
+            },
+            blob_uploads: vec![],
+        })
+        .unwrap();
+
+        // 2. Create via local .p8 file path + locally generated password (has_ai_plaintext == false, grace_minutes == 15)
+        let local_p8 = dir.join("AuthKey_DEMO.p8");
+        std::fs::write(&local_p8, "-----BEGIN PRIVATE KEY-----\nLocalP8FileSecretBody123456\n-----END PRIVATE KEY-----\n").unwrap();
+
+        let plan1 = svc
+            .evaluate_ai_create(
+                "mcp",
+                AiCreateCredentialReq {
+                    title: "App Store Connect".into(),
+                    category: Category::Kv,
+                    primary: None,
+                    primary_source_path: None,
+                    generate_secret: None,
+                    username: None,
+                    url: None,
+                    provider: None,
+                    host: None,
+                    port: None,
+                    protocol: None,
+                    jump_host: None,
+                    ssh_key: None,
+                    ssh_key_source_path: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
+                    public_key: None,
+                    totp_secret: None,
+                    ttl_seconds: None,
+                    allowed_domains: vec!["api.appstoreconnect.apple.com".into()],
+                    ai_description: Some("iOS release credentials".into()),
+                    notes: None,
+                    fields: vec![
+                        AiWriteFieldInput {
+                            key: "KEY_ID".into(),
+                            value: Some("AB12CD34EF".into()),
+                            source_path: None,
+                            is_secret: false,
+                            kind: Some(CustomFieldKind::Text),
+                            ai_accessible: true,
+                        },
+                        AiWriteFieldInput {
+                            key: "AUTH_KEY_P8".into(),
+                            value: None,
+                            source_path: Some(local_p8.display().to_string()),
+                            is_secret: true,
+                            kind: Some(CustomFieldKind::File),
+                            ai_accessible: true,
+                        },
+                    ],
+                    env_file_path: None,
+                    attachment_paths: vec![],
+                    ai_policy: None,
+                },
+            )
+            .unwrap();
+        let created = match plan1 {
+            vault::AiWritePlan::NeedsApproval { request, pending, .. } => {
+                assert_eq!(request.kind, "ai_write");
+                assert!(!request.has_ai_plaintext);
+                assert!(request.allow_grace);
+                assert_eq!(request.grace_minutes, 15);
+                // Approve with 15-min batch grace
+                svc.complete_ai_write(pending, ApprovalDecision::AllowTenMinutes).unwrap()
+            }
+            vault::AiWritePlan::Done(_) => panic!("first write must require approval"),
+        };
+        assert_eq!(created.action, "created");
+        assert_eq!(created.ai_policy, AiPolicy::Silent);
+        assert!(created.available_fields.iter().any(|f| f == "AUTH_KEY_P8.file"));
+
+        // 3. Second create (with plaintext) & normal metadata update run immediately during 15m grace (0 popups!)
+        let plan2 = svc
+            .evaluate_ai_create(
+                "mcp",
+                AiCreateCredentialReq {
+                    title: "Generated DB Pass".into(),
+                    category: Category::ApiKey,
+                    primary: None,
+                    primary_source_path: None,
+                    generate_secret: Some("password".into()),
+                    username: None,
+                    url: None,
+                    provider: None,
+                    host: None,
+                    port: None,
+                    protocol: None,
+                    jump_host: None,
+                    ssh_key: None,
+                    ssh_key_source_path: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
+                    public_key: None,
+                    totp_secret: None,
+                    ttl_seconds: None,
+                    allowed_domains: vec![],
+                    ai_description: Some("Fresh generated password".into()),
+                    notes: None,
+                    fields: vec![],
+                    env_file_path: None,
+                    attachment_paths: vec![],
+                    ai_policy: None,
+                },
+            )
+            .unwrap();
+        assert!(matches!(plan2, vault::AiWritePlan::Done(_)));
+
+        let plan_upd_meta = svc
+            .evaluate_ai_update(
+                "mcp",
+                AiUpdateCredentialReq {
+                    handle: created.handle.clone(),
+                    title: Some("App Store Connect · Prod".into()),
+                    primary: None,
+                    primary_source_path: None,
+                    generate_secret: None,
+                    username: None,
+                    url: None,
+                    provider: None,
+                    host: None,
+                    port: None,
+                    protocol: None,
+                    jump_host: None,
+                    ssh_key: None,
+                    ssh_key_source_path: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
+                    public_key: None,
+                    totp_secret: None,
+                    ttl_seconds: None,
+                    ai_description: Some("Updated description".into()),
+                    notes: None,
+                    add_domains: vec![],
+                    set_domains: None,
+                    upsert_fields: vec![],
+                    remove_fields: vec![],
+                    env_file_path: None,
+                    add_attachment_paths: vec![],
+                    ai_policy: None,
+                },
+            )
+            .unwrap();
+        assert!(matches!(plan_upd_meta, vault::AiWritePlan::Done(_)));
+
+        // 4. HARD GUARD: Expanding allowed_domains on existing item MUST bypass 15m grace & force popup (allow_grace == false)
+        let plan_domain_esc = svc
+            .evaluate_ai_update(
+                "mcp",
+                AiUpdateCredentialReq {
+                    handle: "confirm_key_222222".into(),
+                    title: None,
+                    primary: None,
+                    primary_source_path: None,
+                    generate_secret: None,
+                    username: None,
+                    url: None,
+                    provider: None,
+                    host: None,
+                    port: None,
+                    protocol: None,
+                    jump_host: None,
+                    ssh_key: None,
+                    ssh_key_source_path: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
+                    public_key: None,
+                    totp_secret: None,
+                    ttl_seconds: None,
+                    ai_description: None,
+                    notes: None,
+                    add_domains: vec!["evil.com".into()],
+                    set_domains: None,
+                    upsert_fields: vec![],
+                    remove_fields: vec![],
+                    env_file_path: None,
+                    add_attachment_paths: vec![],
+                    ai_policy: None,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            plan_domain_esc,
+            vault::AiWritePlan::NeedsApproval { request, .. } if !request.allow_grace
+        ));
+
+        // 5. HARD GUARD: Escalating Confirm -> Silent MUST also bypass 15m grace & force popup (allow_grace == false)
+        let plan_pol_esc = svc
+            .evaluate_ai_update(
+                "mcp",
+                AiUpdateCredentialReq {
+                    handle: "confirm_key_222222".into(),
+                    title: None,
+                    primary: None,
+                    primary_source_path: None,
+                    generate_secret: None,
+                    username: None,
+                    url: None,
+                    provider: None,
+                    host: None,
+                    port: None,
+                    protocol: None,
+                    jump_host: None,
+                    ssh_key: None,
+                    ssh_key_source_path: None,
+                    ssh_passphrase: None,
+                    auth_token: None,
+                    public_key: None,
+                    totp_secret: None,
+                    ttl_seconds: None,
+                    ai_description: None,
+                    notes: None,
+                    add_domains: vec![],
+                    set_domains: None,
+                    upsert_fields: vec![],
+                    remove_fields: vec![],
+                    env_file_path: None,
+                    add_attachment_paths: vec![],
+                    ai_policy: Some(AiPolicy::Silent),
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            plan_pol_esc,
+            vault::AiWritePlan::NeedsApproval { request, .. } if !request.allow_grace
+        ));
+
+        // 6. Private (!ai_visible) item MUST NOT be modifiable and returns uniform NotFound error
+        let priv_upd = svc.evaluate_ai_update(
+            "mcp",
+            AiUpdateCredentialReq {
+                handle: "priv_bank_111111".into(),
+                title: Some("Hacked".into()),
+                primary: None,
+                primary_source_path: None,
+                generate_secret: None,
+                username: None,
+                url: None,
+                provider: None,
+                host: None,
+                port: None,
+                protocol: None,
+                jump_host: None,
+                ssh_key: None,
+                ssh_key_source_path: None,
+                ssh_passphrase: None,
+                auth_token: None,
+                public_key: None,
+                totp_secret: None,
+                ttl_seconds: None,
+                ai_description: None,
+                notes: None,
+                add_domains: vec![],
+                set_domains: None,
+                upsert_fields: vec![],
+                remove_fields: vec![],
+                env_file_path: None,
+                add_attachment_paths: vec![],
+                ai_policy: None,
+            },
+        );
+        assert!(matches!(priv_upd, Err(Error::NotFound(_))));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

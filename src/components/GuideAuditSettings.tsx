@@ -201,12 +201,36 @@ export function GuideView({
         {/* Secondary: Manual client config & CLI install */}
         <section>
           <div className="flex items-center justify-between gap-3 mb-2.5 flex-wrap">
-            <div>
-              <h3 className="text-md font-semibold text-ink">
-                手动配置与命令行工具
-              </h3>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-md font-semibold text-ink">
+                  手动配置与命令行工具
+                </h3>
+                {(snippets?.cli_installed || cliInstalledPath) && (
+                  <span className="h-5 px-2 rounded-full bg-ok-soft text-ok text-[11px] font-medium inline-flex items-center gap-1">
+                    <Check className="size-3" strokeWidth={2.5} />
+                    CLI 已安装
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-ink-2 mt-0.5">
-                需要长期写入客户端配置，或在终端里直接使用 <span className="font-mono text-ink">siphon</span> 命令时再按需操作。
+                {snippets?.cli_installed || cliInstalledPath ? (
+                  <>
+                    当前路径：
+                    <span className="font-mono text-ink">
+                      {cliInstalledPath || snippets?.cli_installed_path}
+                    </span>
+                    {snippets && !snippets.cli_in_path && !cliInstalledPath && (
+                      <span className="text-warn ml-1.5">
+                        （该目录尚未加入终端 PATH，或直接使用上方完整路径）
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    正式版启动时会自动安装 <span className="font-mono text-ink">siphon</span> 到系统路径，也可以点右侧按钮手动安装。
+                  </>
+                )}
               </p>
             </div>
             <GlassButton
@@ -216,8 +240,8 @@ export function GuideView({
             >
               {installingCli
                 ? "安装中…"
-                : cliInstalledPath
-                  ? "已安装到 PATH"
+                : snippets?.cli_installed || cliInstalledPath
+                  ? "重新安装 CLI"
                   : "安装 CLI 到 PATH"}
             </GlassButton>
           </div>
@@ -510,7 +534,7 @@ export function SettingsView({
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="min-w-0">
             <div className="text-base font-medium text-ink flex items-center gap-2">
-              <span>Siphon v{updateInfo?.current_version ?? "1.0.2"}</span>
+              <span>Siphon v{updateInfo?.current_version ?? "1.1.0"}</span>
               {updateInfo?.available && updateInfo.latest_version && (
                 <span className="h-5 px-2 rounded-full bg-bad-soft text-bad text-xs font-medium inline-flex items-center">
                   新版本 v{updateInfo.latest_version}
@@ -716,6 +740,24 @@ export function SettingsView({
               <Switch
                 checked={config.trust_loopback_proxy}
                 onChange={(v) => save({ trust_loopback_proxy: v })}
+                label=""
+                size="sm"
+                color="#3A3D44"
+              />
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-line">
+              <div className="min-w-0">
+                <div className="text-base font-medium text-ink">
+                  允许 AI 请求新增 / 修改凭据
+                </div>
+                <div className="text-xs text-ink-2 mt-0.5 leading-relaxed">
+                  默认开启，AI 通过 MCP 请求新增或修改凭据前始终弹出风险确认（支持 15 分钟批量免确认，不提供删除）；关闭后进入只读模式，直接拒绝写入且不弹窗
+                </div>
+              </div>
+              <Switch
+                checked={config.allow_ai_write}
+                onChange={(v) => save({ allow_ai_write: v })}
                 label=""
                 size="sm"
                 color="#3A3D44"

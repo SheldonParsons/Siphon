@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, Terminal } from "lucide-react";
+import { AlertTriangle, Check, ShieldAlert, Terminal } from "lucide-react";
 import { api, ApprovalRequest } from "@/lib/api";
 import { PRIMARY_BTN_CLS } from "@/lib/ui";
 import { RefChip } from "./BrandIcons";
@@ -46,10 +46,12 @@ export function ApprovalView() {
     return () => window.removeEventListener("keydown", onKey);
   }, [submitting]);
 
+  const isAiWrite = req?.kind === "ai_write";
   const unknownHost = req ? req.target_domains.length === 0 : false;
   const allowGrace = Boolean(req?.allow_grace);
   const tofuDomains = req?.tofu_domains ?? [];
-  const isTofu = allowGrace && tofuDomains.length > 0;
+  const isTofu = !isAiWrite && allowGrace && tofuDomains.length > 0;
+  const graceMinutes = req?.grace_minutes || (isAiWrite ? 15 : 10);
   const sourceName =
     req?.source?.startsWith("mcp")
       ? "AI 助手 (MCP)"
@@ -64,6 +66,115 @@ export function ApprovalView() {
       return m ? <RefChip key={i} name={m[1]} /> : <span key={i}>{p}</span>;
     });
   };
+
+  if (isAiWrite && req) {
+    const isUpdate = req.handles.length > 0;
+    const isRisky = req.has_ai_plaintext || !allowGrace;
+    return (
+      <div className="w-screen h-screen bg-window text-ink flex flex-col overflow-hidden select-none border border-line/80">
+        {/* Header (drag region) */}
+        <div
+          data-tauri-drag-region
+          className="px-6 pt-5 pb-3 flex items-start gap-3 shrink-0"
+        >
+          <span
+            className={`size-10 rounded-xl border grid place-items-center shrink-0 ${
+              isRisky
+                ? "bg-bad-soft border-bad/25 text-bad"
+                : "bg-warn-soft border-warn/25 text-warn"
+            }`}
+          >
+            <ShieldAlert className="size-5" />
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="text-[15.5px] font-semibold text-ink truncate leading-snug">
+              {sourceName} 请求{isUpdate ? "修改" : "新增"}凭据
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 flex-wrap text-xs text-ink-2">
+              {req.handles.map((h) => (
+                <RefChip key={h} name={h} />
+              ))}
+              {!isUpdate && <span>{req.command_summary}</span>}
+            </div>
+          </div>
+          <span
+            className={`h-6 px-2.5 rounded-full text-xs font-medium flex items-center shrink-0 ${
+              isRisky ? "bg-bad-soft text-bad" : "bg-warn-soft text-warn"
+            }`}
+          >
+            {!allowGrace
+              ? "安全提权确认"
+              : req.has_ai_plaintext
+                ? "明文暴露提醒"
+                : "写入确认"}
+          </span>
+        </div>
+
+        {/* Explicit Risk Warning Banner */}
+        <div
+          className={`mx-6 mb-3 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5 text-[12.5px] leading-relaxed shrink-0 border ${
+            isRisky
+              ? "bg-bad-soft/80 border-bad/20 text-bad"
+              : "bg-accent-soft border-accent-line text-ink"
+          }`}
+        >
+          <AlertTriangle
+            className={`size-4 shrink-0 mt-0.5 ${isRisky ? "text-bad" : "text-accent-ink"}`}
+          />
+          <span>{req.reason}</span>
+        </div>
+
+        {/* Structured change details */}
+        <div className="mx-6 flex-1 min-h-0 rounded-xl bg-group border border-line/60 px-3.5 py-3 text-[12.5px] leading-6 text-ink-2 scroll-y flex flex-col gap-1">
+          {req.write_details.length > 0 ? (
+            req.write_details.map((line, idx) => (
+              <div key={idx} className="break-all">
+                • {line}
+              </div>
+            ))
+          ) : (
+            <div>{req.command_summary}</div>
+          )}
+        </div>
+
+        {/* Actions */}
+        <div className="px-6 pt-4 pb-3 flex items-center gap-2 shrink-0">
+          <GlassButton
+            size="sm"
+            disabled={submitting}
+            onClick={() => decide("deny")}
+            className="!text-bad"
+          >
+            拒绝（自己管理）
+          </GlassButton>
+          <span className="flex-1" />
+          {allowGrace && (
+            <GlassButton
+              size="sm"
+              disabled={submitting}
+              onClick={() => decide("allow_10m")}
+            >
+              {graceMinutes} 分钟内免确认
+            </GlassButton>
+          )}
+          <GlassButton
+            material="tinted"
+            size="sm"
+            disabled={submitting}
+            onClick={() => decide("allow_once")}
+            className={PRIMARY_BTN_CLS}
+          >
+            {req.has_ai_plaintext ? "知晓风险，仅允许本次" : "允许这一次"}
+          </GlassButton>
+        </div>
+
+        {/* Footer note */}
+        <div className="px-6 pb-4 text-xs text-ink-3 tabular shrink-0">
+          {left} 秒内不处理将自动拒绝 · Esc 立即拒绝 · 拒绝后不会写入且会通知 AI 无权限
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-screen h-screen bg-window text-ink flex flex-col overflow-hidden select-none border border-line/80">
@@ -185,7 +296,7 @@ export function ApprovalView() {
                   disabled={submitting}
                   onClick={() => decide("allow_10m")}
                 >
-                  10 分钟内
+                  {graceMinutes} 分钟内
                 </GlassButton>
                 <GlassButton
                   size="sm"

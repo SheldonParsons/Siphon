@@ -6,40 +6,51 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-use crate::backup;
+use crate::ai_write::{build_create_input, build_update_input};
+use crate::backup::{self, BackupBlob};
 use crate::crypto::{KeyBytes, now_unix, random_id, sha256_hex};
 use crate::db::VaultStore;
 use crate::error::{Error, Result};
 use crate::ipc::{FrameSender, IpcRequest, IpcResponse};
 use crate::keychain;
 use crate::model::{
-    AiCredentialView, AiPolicy, AuditDecision, AuditEntry, Category, ItemDetail, ItemInput,
-    ItemRecord, ItemSecret, MAX_KEY_CERT_BYTES, TotpCode, VaultConfig,
+    AiCreateCredentialReq, AiCredentialView, AiPolicy, AiUpdateCredentialReq, AiWriteResult,
+    AttachmentMeta, AuditDecision, AuditEntry, Category, CustomFieldKind, ItemDetail, ItemInput,
+    ItemRecord, ItemSecret, MAX_ATTACHMENT_BYTES, MAX_KEY_CERT_BYTES, TotpCode, VaultConfig,
 };
 use crate::policy::{
     DomainCheck, Placeholder, check_domain_whitelist, dangerous_client_flags, extract_domains,
     extract_placeholders, has_backslash_url_authority, high_risk_command_reason,
     is_dangerous_env_key, resolve_and_check_executable, resolve_field, sanitize_caller_env,
 };
-use crate::redact::{RedactTarget, Redactor, base64_decode};
+use crate::redact::{RedactTarget, Redactor, base64_decode, base64_encode};
 use crate::totp::generate_totp;
 
-const GRACE_WINDOW: Duration = Duration::from_secs(600); // 10 minutes
+const GRACE_WINDOW: Duration = Duration::from_secs(600); // 10 minutes (exec)
+const WRITE_GRACE_WINDOW: Duration = Duration::from_secs(900); // 15 minutes (AI write batch)
 const MAX_SUMMARY_CHARS: usize = 2000;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ApprovalRequest {
+    /// `"exec"` for command execution or `"ai_write"` for AI create/update requests.
+    pub kind: String,
     pub source: String,
     pub command_summary: String,
     pub handles: Vec<String>,
     pub target_domains: Vec<String>,
     pub reason: String,
     /// F-11: False for high-risk commands, untrusted paths, proxy overrides, dangerous flags,
-    /// or unknown target hosts — UI hides the 10-minute grace button and backend refuses grace caching.
+    /// unknown target hosts, or AI write domain/policy privilege escalations.
     pub allow_grace: bool,
     /// Non-empty when a `Silent` credential with empty `allowed_domains` makes its first request
     /// to these domain(s) (TOFU). Confirming "Trust domain" persists them into `allowed_domains`.
     pub tofu_domains: Vec<String>,
+    /// True when `kind == "ai_write"` and AI passed plaintext secret values (shows explicit risk warning).
+    pub has_ai_plaintext: bool,
+    /// Structured summary lines for `kind == "ai_write"`.
+    pub write_details: Vec<String>,
+    /// Grace window duration in minutes shown on the approval button (10 for exec, 15 for ai_write).
+    pub grace_minutes: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,11 +121,31 @@ pub struct PendingExec {
     allow_grace: bool,
 }
 
+/// Lock-free two-phase plan for AI create/update requests.
+pub enum AiWritePlan {
+    Done(AiWriteResult),
+    NeedsApproval {
+        request: ApprovalRequest,
+        handler: ApprovalHandler,
+        pending: PendingAiWrite,
+    },
+}
+
+pub struct PendingAiWrite {
+    audit_id: String,
+    source: String,
+    action: String,
+    summary: String,
+    input: ItemInput,
+    allow_grace: bool,
+}
+
 struct UnlockedState {
     dek: KeyBytes,
     records: Vec<ItemRecord>,
     last_activity: Instant,
     grace_until: HashMap<String, Instant>,
+    write_grace_until: Option<Instant>,
 }
 
 /// Stateful in-memory vault coordinator owned by the desktop daemon (or tests).
@@ -124,6 +155,7 @@ pub struct VaultService {
     config: VaultConfig,
     state: Option<UnlockedState>,
     approval_handler: Option<ApprovalHandler>,
+    on_vault_changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl VaultService {
@@ -142,11 +174,22 @@ impl VaultService {
             config,
             state: None,
             approval_handler: None,
+            on_vault_changed: None,
         })
     }
 
     pub fn set_approval_handler(&mut self, handler: Box<dyn Fn(&ApprovalRequest) -> ApprovalDecision + Send + Sync>) {
         self.approval_handler = Some(Arc::from(handler));
+    }
+
+    pub fn set_vault_changed_handler(&mut self, handler: Box<dyn Fn() + Send + Sync>) {
+        self.on_vault_changed = Some(Arc::from(handler));
+    }
+
+    fn notify_vault_changed(&self) {
+        if let Some(ref cb) = self.on_vault_changed {
+            cb();
+        }
     }
 
     pub fn is_initialized(&self) -> Result<bool> {
@@ -159,6 +202,11 @@ impl VaultService {
 
     pub fn update_config(&mut self, cfg: VaultConfig) -> Result<()> {
         self.store.set_config(&cfg)?;
+        if !cfg.allow_ai_write {
+            if let Some(ref mut st) = self.state {
+                st.write_grace_until = None;
+            }
+        }
         if !cfg.keychain_enabled {
             let _ = keychain::delete_dek();
         } else if let Some(ref st) = self.state {
@@ -228,6 +276,21 @@ impl VaultService {
         self.store.get_detail(&dek, id)
     }
 
+    /// Lazily decrypt a single attachment blob for an unlocked item after verifying against authenticated metadata.
+    pub fn get_blob_bytes(&mut self, item_id: &str, blob_id: &str) -> Result<(AttachmentMeta, Zeroizing<Vec<u8>>)> {
+        let st = self.require_unlocked()?;
+        let dek = st.dek.clone();
+        let att = st
+            .records
+            .iter()
+            .find(|r| r.id == item_id)
+            .and_then(|r| r.meta.attachments.iter().find(|a| a.blob_id == blob_id))
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("attachment '{blob_id}' not found")))?;
+        let raw = self.store.get_blob(&dek, item_id, &att)?;
+        Ok((att, raw))
+    }
+
     pub fn get_item_totp(&mut self, id: &str) -> Result<TotpCode> {
         let detail = self.get_detail(id)?;
         let cfg = detail
@@ -294,10 +357,22 @@ impl VaultService {
         let dek = st.dek.clone();
         let ids: Vec<String> = st.records.iter().map(|r| r.id.clone()).collect();
         let mut details = Vec::with_capacity(ids.len());
+        let mut blobs = Vec::new();
         for id in ids {
-            details.push(self.store.get_detail(&dek, &id)?);
+            let detail = self.store.get_detail(&dek, &id)?;
+            for att in &detail.record.meta.attachments {
+                let raw = self.store.get_blob(&dek, &detail.record.id, att)?;
+                blobs.push(BackupBlob {
+                    item_id: detail.record.id.clone(),
+                    blob_id: att.blob_id.clone(),
+                    filename: att.filename.clone(),
+                    is_binary: att.is_binary,
+                    data_base64: base64_encode(&raw, false, true),
+                });
+            }
+            details.push(detail);
         }
-        backup::seal_backup(details, backup_password)
+        backup::seal_backup(details, blobs, backup_password)
     }
 
     pub fn import_backup(&mut self, backup_json: &str, backup_password: &str, overwrite_existing: bool) -> Result<usize> {
@@ -317,6 +392,9 @@ impl VaultService {
             if let Some(target_id) = existing_by_id.or(existing_by_handle) {
                 if !overwrite_existing {
                     continue;
+                }
+                if item.id.as_deref() != Some(target_id.as_str()) {
+                    remap_item_blob_ids(&mut item);
                 }
                 item.id = Some(target_id);
             }
@@ -598,6 +676,7 @@ impl VaultService {
                 "条目策略要求人工确认".into()
             };
             let request = ApprovalRequest {
+                kind: "exec".into(),
                 source: source.to_string(),
                 command_summary: command_summary.clone(),
                 handles: confirm_handles.clone(),
@@ -605,6 +684,9 @@ impl VaultService {
                 reason,
                 allow_grace,
                 tofu_domains: tofu_domains.clone(),
+                has_ai_plaintext: false,
+                write_details: Vec::new(),
+                grace_minutes: 10,
             };
             let pending = PendingExec {
                 audit_id,
@@ -705,6 +787,7 @@ impl VaultService {
                                     ai_policy: AiPolicy::Silent,
                                     meta: detail.record.meta,
                                     secret: detail.secret,
+                                    blob_uploads: Vec::new(),
                                 };
                                 if let Ok(updated) = self.store.upsert_item(&dek, input, &st.records) {
                                     if let Some(slot) = st.records.iter_mut().find(|r| r.id == updated.id) {
@@ -749,6 +832,7 @@ impl VaultService {
                                     ai_policy: detail.record.ai_policy,
                                     meta: detail.record.meta,
                                     secret: detail.secret,
+                                    blob_uploads: Vec::new(),
                                 };
                                 if let Ok(updated) = self.store.upsert_item(&dek, input, &st.records) {
                                     if let Some(slot) = st.records.iter_mut().find(|r| r.id == updated.id) {
@@ -840,32 +924,171 @@ impl VaultService {
             }
 
             let detail = self.store.get_detail(&dek, &record.id)?;
+
+            // Case 1: Top-level `{{handle.file}}` (KeyCert primary OR Infra ssh_key)
             if ph.field.as_deref() == Some("file") {
-                let raw_bytes = extract_key_raw_bytes(&detail.record, &detail.secret)?;
-                let path = if let Some(existing) = ephemeral_by_handle.get(&ph.handle) {
+                let (raw_bytes, filename_hint, redact_text) = if detail.record.category == Category::Infra
+                    && detail.secret.ssh_key.as_deref().is_some_and(|s| !s.is_empty())
+                {
+                    let sk = detail.secret.ssh_key.as_deref().unwrap_or("");
+                    (
+                        Zeroizing::new(sk.as_bytes().to_vec()),
+                        detail
+                            .record
+                            .meta
+                            .ssh_key_filename
+                            .as_deref()
+                            .or(Some("id_key.pem")),
+                        Some(sk.to_string()),
+                    )
+                } else {
+                    (
+                        extract_key_raw_bytes(&detail.record, &detail.secret)?,
+                        detail.record.meta.key_filename.as_deref(),
+                        detail.secret.primary.clone(),
+                    )
+                };
+                let cache_key = format!("{}::file", ph.handle);
+                let path = if let Some(existing) = ephemeral_by_handle.get(&cache_key) {
                     existing.clone()
                 } else {
                     let created = write_ephemeral_secret_file(
                         &self.data_dir,
-                        detail.record.meta.key_filename.as_deref(),
+                        filename_hint,
                         &raw_bytes,
                     )?;
                     ephemeral_files.push(created.clone());
-                    ephemeral_by_handle.insert(ph.handle.clone(), created.clone());
+                    ephemeral_by_handle.insert(cache_key, created.clone());
                     created
                 };
                 // Redact the underlying key content if the child process echoes it, not the file path.
-                if let Some(ref primary) = detail.secret.primary {
-                    if !primary.is_empty() {
+                if let Some(txt) = redact_text {
+                    if !txt.is_empty() {
                         redact_targets.push(RedactTarget {
                             label: ph.handle.clone(),
-                            value: primary.clone(),
+                            value: txt,
                             pair_username: None,
                         });
                     }
                 }
                 replacement_map.insert(ph.raw.clone(), Zeroizing::new(path.display().to_string()));
                 continue;
+            }
+
+            // Case 2: Dotted modifier `{{handle.<FIELD>.file}}` or `{{handle.<FIELD>.base64}}`
+            if let Some((target_key, modifier)) = ph.field.as_deref().and_then(|f| f.split_once('.')) {
+                let matched_att = detail.record.meta.attachments.iter().find(|a| {
+                    a.field_key
+                        .as_deref()
+                        .is_some_and(|fk| fk.eq_ignore_ascii_case(target_key))
+                        || a.alias
+                            .as_deref()
+                            .is_some_and(|al| al.eq_ignore_ascii_case(target_key))
+                });
+
+                let (raw_bytes, filename_hint, is_secret_target): (Zeroizing<Vec<u8>>, Option<&str>, bool) =
+                    if let Some(att) = matched_att {
+                        if !att.ai_accessible {
+                            return Err(Error::PolicyDenied(format!(
+                                "attachment '{}' on '{}' is disabled for AI access",
+                                att.filename, ph.handle
+                            )));
+                        }
+                        let raw = self.store.get_blob(&dek, &detail.record.id, att)?;
+                        let is_sec = detail
+                            .secret
+                            .custom_fields
+                            .iter()
+                            .find(|cf| cf.blob_id.as_deref() == Some(att.blob_id.as_str()))
+                            .map(|cf| cf.is_secret)
+                            .unwrap_or(true);
+                        (raw, Some(att.filename.as_str()), is_sec)
+                    } else if let Some(cf) = detail
+                        .secret
+                        .custom_fields
+                        .iter()
+                        .find(|cf| cf.key.eq_ignore_ascii_case(target_key) && cf.kind != CustomFieldKind::File)
+                    {
+                        (Zeroizing::new(cf.value.as_bytes().to_vec()), Some(cf.key.as_str()), cf.is_secret)
+                    } else {
+                        return Err(Error::NotFound(format!(
+                            "field or attachment '{target_key}' not found on '{}'",
+                            ph.handle
+                        )));
+                    };
+
+                let label = format!("{}.{target_key}", ph.handle);
+                if modifier == "file" {
+                    let cache_key = format!("{}::{}::file", ph.handle, target_key.to_ascii_lowercase());
+                    let path = if let Some(existing) = ephemeral_by_handle.get(&cache_key) {
+                        existing.clone()
+                    } else {
+                        let created = write_ephemeral_secret_file(
+                            &self.data_dir,
+                            filename_hint,
+                            &raw_bytes,
+                        )?;
+                        ephemeral_files.push(created.clone());
+                        ephemeral_by_handle.insert(cache_key, created.clone());
+                        created
+                    };
+                    if is_secret_target {
+                        if let Ok(utf8) = std::str::from_utf8(&raw_bytes) {
+                            if !utf8.is_empty() && utf8.len() <= 256 * 1024 {
+                                redact_targets.push(RedactTarget {
+                                    label: label.clone(),
+                                    value: utf8.to_string(),
+                                    pair_username: None,
+                                });
+                            }
+                        } else if raw_bytes.len() <= 64 * 1024 {
+                            redact_targets.push(RedactTarget {
+                                label: label.clone(),
+                                value: base64_encode(&raw_bytes, false, true),
+                                pair_username: None,
+                            });
+                        }
+                    }
+                    replacement_map.insert(ph.raw.clone(), Zeroizing::new(path.display().to_string()));
+                    continue;
+                } else if modifier == "base64" {
+                    let encoded = Zeroizing::new(base64_encode(&raw_bytes, false, true));
+                    if is_secret_target {
+                        if encoded.len() <= 256 * 1024 {
+                            redact_targets.push(RedactTarget {
+                                label: label.clone(),
+                                value: encoded.to_string(),
+                                pair_username: None,
+                            });
+                        }
+                        if let Ok(utf8) = std::str::from_utf8(&raw_bytes) {
+                            if !utf8.is_empty() && utf8.len() <= 256 * 1024 {
+                                redact_targets.push(RedactTarget {
+                                    label,
+                                    value: utf8.to_string(),
+                                    pair_username: None,
+                                });
+                            }
+                        }
+                    }
+                    replacement_map.insert(ph.raw.clone(), encoded);
+                    continue;
+                }
+            }
+
+            // Case 3: Guard against bare `{{handle.<FILE_FIELD>}}` without `.file` / `.base64`
+            if let Some(ref fkey) = ph.field {
+                if detail
+                    .secret
+                    .custom_fields
+                    .iter()
+                    .any(|cf| cf.key.eq_ignore_ascii_case(fkey) && cf.kind == CustomFieldKind::File)
+                {
+                    return Err(Error::InvalidInput(format!(
+                        "field '{fkey}' is a file attachment; use '{{{{{}.{fkey}.file}}}}' or '{{{{{}.{fkey}.base64}}}}'",
+                        ph.handle, ph.handle
+                    )));
+                }
             }
 
             let val = resolve_field(&detail.record, &detail.secret, ph.field.as_deref(), now)?;
@@ -877,8 +1100,20 @@ impl VaultService {
                 None | Some("default") | Some("password") => detail.record.meta.username.clone(),
                 _ => None,
             };
-            // Non-secret public keys do not need output redaction.
-            if ph.field.as_deref() != Some("public_key") {
+            // Non-secret public keys and non-secret custom fields do not need output redaction.
+            let is_non_secret_custom = ph.field.as_deref().is_some_and(|fk| {
+                detail
+                    .secret
+                    .custom_fields
+                    .iter()
+                    .find(|cf| cf.key.eq_ignore_ascii_case(fk))
+                    .is_some_and(|cf| !cf.is_secret)
+            });
+            if !matches!(
+                ph.field.as_deref(),
+                Some("public_key") | Some("username") | Some("host") | Some("port") | Some("url") | Some("jump_host") | Some("protocol")
+            ) && !is_non_secret_custom
+            {
                 redact_targets.push(RedactTarget {
                     label,
                     value: val.to_string(),
@@ -924,6 +1159,248 @@ impl VaultService {
         })
     }
 
+    /// Phase 1 for AI-initiated credential creation (lock-free approval handshake).
+    pub fn evaluate_ai_create(&mut self, source: &str, req: AiCreateCredentialReq) -> Result<AiWritePlan> {
+        if !self.config.allow_ai_write {
+            return Err(Error::AiWriteDisabled(
+                "AI credential creation/editing is disabled in Siphon settings. Ask the user to open Siphon -> 设置 -> 开启「允许 AI 请求新增 / 修改凭据」, or manage the credential manually in Siphon.".into(),
+            ));
+        }
+        self.check_idle_lock();
+        let write_grace_active = self
+            .state
+            .as_ref()
+            .ok_or(Error::Locked)?
+            .write_grace_until
+            .is_some_and(|u| u > Instant::now());
+
+        let prep = build_create_input(&req)?;
+        let audit_id = random_id();
+        let summary = format!("ai_create: {} ({})", prep.input.meta.title, prep.input.category.as_str());
+
+        if write_grace_active {
+            let result = self.commit_ai_write(&audit_id, source, "created", &summary, prep.input)?;
+            return Ok(AiWritePlan::Done(result));
+        }
+
+        let Some(handler) = self.approval_handler.clone() else {
+            self.log_audit(&audit_id, source, &summary, &[], AuditDecision::Denied);
+            return Err(Error::ApprovalRequired(
+                "AI credential creation requires interactive approval in Siphon desktop".into(),
+            ));
+        };
+
+        let request = ApprovalRequest {
+            kind: "ai_write".into(),
+            source: source.to_string(),
+            command_summary: format!("新建条目：{}", prep.input.meta.title),
+            handles: Vec::new(),
+            target_domains: prep.input.meta.allowed_domains.clone(),
+            reason: if prep.has_ai_plaintext {
+                "允许 AI 助手新建此条目意味着本次传入的明文内容已被 AI 知晓（可能留在对话记录中）。高敏凭据建议拒绝并在 Siphon 内自行录入。".into()
+            } else {
+                "AI 请求新建条目（仅包含元信息、本机文件直接加密导入或本地随机生成密钥，未传入明文）。".into()
+            },
+            allow_grace: true,
+            tofu_domains: Vec::new(),
+            has_ai_plaintext: prep.has_ai_plaintext,
+            write_details: prep.summary_lines,
+            grace_minutes: 15,
+        };
+        let pending = PendingAiWrite {
+            audit_id,
+            source: source.to_string(),
+            action: "created".into(),
+            summary,
+            input: prep.input,
+            allow_grace: true,
+        };
+        Ok(AiWritePlan::NeedsApproval {
+            request,
+            handler,
+            pending,
+        })
+    }
+
+    /// Phase 1 for AI-initiated credential update (existing AI-visible items only).
+    /// Expanding `allowed_domains` or escalating `ai_policy` ALWAYS forces individual confirmation
+    /// and ignores the 15-minute batch write grace window.
+    pub fn evaluate_ai_update(&mut self, source: &str, req: AiUpdateCredentialReq) -> Result<AiWritePlan> {
+        if !self.config.allow_ai_write {
+            return Err(Error::AiWriteDisabled(
+                "AI credential creation/editing is disabled in Siphon settings. Ask the user to open Siphon -> 设置 -> 开启「允许 AI 请求新增 / 修改凭据」, or manage the credential manually in Siphon.".into(),
+            ));
+        }
+        self.check_idle_lock();
+        let (dek, target_id, write_grace_active) = {
+            let st = self.state.as_mut().ok_or(Error::Locked)?;
+            st.last_activity = Instant::now();
+            let handle_lower = req.handle.trim().to_ascii_lowercase();
+            // F-07: Never allow modifying private (!ai_visible) items; uniform error prevents enumeration.
+            let rec = st
+                .records
+                .iter()
+                .find(|r| r.ai_visible && r.meta.handle.as_deref() == Some(handle_lower.as_str()))
+                .ok_or_else(|| Error::NotFound(format!("credential '{}' is unavailable", req.handle)))?;
+            (
+                st.dek.clone(),
+                rec.id.clone(),
+                st.write_grace_until.is_some_and(|u| u > Instant::now()),
+            )
+        };
+
+        let existing = self.store.get_detail(&dek, &target_id)?;
+        let handle_disp = existing
+            .record
+            .meta
+            .handle
+            .clone()
+            .unwrap_or_else(|| req.handle.clone());
+        let prep = build_update_input(existing, &req)?;
+        let audit_id = random_id();
+        let summary = format!("ai_update: {} ({{{{{handle_disp}}}}})", prep.input.meta.title);
+        let allow_grace = !prep.escalates_privilege;
+
+        if write_grace_active && allow_grace {
+            let result = self.commit_ai_write(&audit_id, source, "updated", &summary, prep.input)?;
+            return Ok(AiWritePlan::Done(result));
+        }
+
+        let Some(handler) = self.approval_handler.clone() else {
+            self.log_audit(&audit_id, source, &summary, &[handle_disp], AuditDecision::Denied);
+            return Err(Error::ApprovalRequired(
+                "AI credential update requires interactive approval in Siphon desktop".into(),
+            ));
+        };
+
+        let reason = if prep.escalates_privilege {
+            "安全提示：此操作涉及放宽已有条目的允许域名白名单或提权为「自动允许」，必须由你单独确认（不可使用 15 分钟免确认）。".into()
+        } else if prep.has_ai_plaintext {
+            "允许 AI 助手修改此条目意味着本次传入的明文内容已被 AI 知晓（可能留在对话记录中）。高敏凭据建议拒绝并在 Siphon 内自行修改。".into()
+        } else {
+            "AI 请求修改已有条目的非敏感信息、本机文件或本地生成密钥（旧密码明文不会暴露给 AI）。".into()
+        };
+
+        let request = ApprovalRequest {
+            kind: "ai_write".into(),
+            source: source.to_string(),
+            command_summary: format!("修改条目：{}", prep.input.meta.title),
+            handles: vec![handle_disp],
+            target_domains: prep.input.meta.allowed_domains.clone(),
+            reason,
+            allow_grace,
+            tofu_domains: Vec::new(),
+            has_ai_plaintext: prep.has_ai_plaintext,
+            write_details: prep.summary_lines,
+            grace_minutes: 15,
+        };
+        let pending = PendingAiWrite {
+            audit_id,
+            source: source.to_string(),
+            action: "updated".into(),
+            summary,
+            input: prep.input,
+            allow_grace,
+        };
+        Ok(AiWritePlan::NeedsApproval {
+            request,
+            handler,
+            pending,
+        })
+    }
+
+    /// Phase 2 for AI-initiated create/update after interactive approval returns.
+    pub fn complete_ai_write(
+        &mut self,
+        pending: PendingAiWrite,
+        decision: ApprovalDecision,
+    ) -> Result<AiWriteResult> {
+        if !self.config.allow_ai_write {
+            return Err(Error::AiWriteDisabled(
+                "AI credential creation/editing was disabled in Siphon settings".into(),
+            ));
+        }
+        match decision {
+            ApprovalDecision::Deny => {
+                let handles = pending
+                    .input
+                    .meta
+                    .handle
+                    .clone()
+                    .map(|h| vec![h])
+                    .unwrap_or_default();
+                self.log_audit(
+                    &pending.audit_id,
+                    &pending.source,
+                    &pending.summary,
+                    &handles,
+                    AuditDecision::Denied,
+                );
+                Err(Error::PolicyDenied(
+                    "user denied AI credential write permission; ask the user to manage this credential manually in Siphon".into(),
+                ))
+            }
+            ApprovalDecision::AllowTenMinutes => {
+                if pending.allow_grace {
+                    if let Some(st) = self.state.as_mut() {
+                        st.write_grace_until = Some(Instant::now() + WRITE_GRACE_WINDOW);
+                    }
+                }
+                self.commit_ai_write(
+                    &pending.audit_id,
+                    &pending.source,
+                    &pending.action,
+                    &pending.summary,
+                    pending.input,
+                )
+            }
+            ApprovalDecision::AllowOnce
+            | ApprovalDecision::AllowAlways
+            | ApprovalDecision::TrustDomainsAndAllow => self.commit_ai_write(
+                &pending.audit_id,
+                &pending.source,
+                &pending.action,
+                &pending.summary,
+                pending.input,
+            ),
+        }
+    }
+
+    fn commit_ai_write(
+        &mut self,
+        audit_id: &str,
+        source: &str,
+        action: &str,
+        summary: &str,
+        input: ItemInput,
+    ) -> Result<AiWriteResult> {
+        let record = self.upsert_item(input)?;
+        let handle = record.meta.handle.clone().unwrap_or_default();
+        let handles = if handle.is_empty() {
+            Vec::new()
+        } else {
+            vec![handle.clone()]
+        };
+        self.log_audit(audit_id, source, summary, &handles, AuditDecision::Allowed);
+        self.notify_vault_changed();
+        let view = record.to_ai_view(now_unix());
+        Ok(AiWriteResult {
+            action: action.to_string(),
+            handle: handle.clone(),
+            placeholder: if handle.is_empty() {
+                String::new()
+            } else {
+                format!("{{{{{handle}}}}}")
+            },
+            title: record.meta.title.clone(),
+            category: record.category,
+            ai_policy: record.ai_policy,
+            available_fields: view.map(|v| v.available_fields).unwrap_or_default(),
+            allowed_domains: record.meta.allowed_domains.clone(),
+            ai_description: record.meta.ai_description.clone(),
+        })
+    }
+
     pub fn handle_simple_ipc(&mut self, req: IpcRequest) -> IpcResponse {
         match req {
             IpcRequest::Ping => IpcResponse::Pong,
@@ -951,9 +1428,11 @@ impl VaultService {
                 Ok(items) => IpcResponse::Credentials { items },
                 Err(e) => IpcResponse::from_err(&e),
             },
-            IpcRequest::ExecCommand { .. } => IpcResponse::Error {
+            IpcRequest::ExecCommand { .. }
+            | IpcRequest::CreateCredential { .. }
+            | IpcRequest::UpdateCredential { .. } => IpcResponse::Error {
                 code: "INTERNAL".into(),
-                message: "ExecCommand must be dispatched via dispatch_ipc_stream".into(),
+                message: "streaming/approval IPC requests must be dispatched via dispatch_ipc_stream".into(),
             },
         }
     }
@@ -1000,6 +1479,7 @@ impl VaultService {
             records,
             last_activity: Instant::now(),
             grace_until: HashMap::new(),
+            write_grace_until: None,
         });
         Ok(())
     }
@@ -1017,6 +1497,12 @@ impl VaultService {
 /// so GUI / `Status` / `Lock` NEVER deadlock or stall during approval or command execution.
 pub fn dispatch_ipc_stream(vault: &Arc<Mutex<VaultService>>, req: IpcRequest, sender: &FrameSender) {
     match req {
+        IpcRequest::CreateCredential { source, req } => {
+            dispatch_ai_write(vault, sender, |guard| guard.evaluate_ai_create(&source, req));
+        }
+        IpcRequest::UpdateCredential { source, req } => {
+            dispatch_ai_write(vault, sender, |guard| guard.evaluate_ai_update(&source, req));
+        }
         IpcRequest::ExecCommand {
             source,
             program,
@@ -1144,6 +1630,52 @@ pub fn dispatch_ipc_stream(vault: &Arc<Mutex<VaultService>>, req: IpcRequest, se
                 },
             };
             let _ = sender.send(&resp);
+        }
+    }
+}
+
+fn dispatch_ai_write<F>(vault: &Arc<Mutex<VaultService>>, sender: &FrameSender, evaluate: F)
+where
+    F: FnOnce(&mut VaultService) -> Result<AiWritePlan>,
+{
+    let plan = {
+        let Ok(mut guard) = vault.lock() else {
+            let _ = sender.send(&IpcResponse::Error {
+                code: "INTERNAL".into(),
+                message: "vault lock poisoned".into(),
+            });
+            return;
+        };
+        evaluate(&mut guard)
+    };
+
+    // Lock is DROPPED before blocking on interactive user approval (F-05)
+    let result = match plan {
+        Ok(AiWritePlan::Done(res)) => Ok(res),
+        Ok(AiWritePlan::NeedsApproval {
+            request,
+            handler,
+            pending,
+        }) => {
+            let decision = handler(&request);
+            let Ok(mut guard) = vault.lock() else {
+                let _ = sender.send(&IpcResponse::Error {
+                    code: "INTERNAL".into(),
+                    message: "vault lock poisoned".into(),
+                });
+                return;
+            };
+            guard.complete_ai_write(pending, decision)
+        }
+        Err(e) => Err(e),
+    };
+
+    match result {
+        Ok(res) => {
+            let _ = sender.send(&IpcResponse::CredentialWritten { result: res });
+        }
+        Err(e) => {
+            let _ = sender.send(&IpcResponse::from_err(&e));
         }
     }
 }
@@ -1394,16 +1926,43 @@ fn write_ephemeral_secret_file(
 
 fn secure_wipe_file(path: &Path) {
     if let Ok(meta) = std::fs::metadata(path) {
-        let len = meta.len() as usize;
-        if len > 0 && len <= MAX_KEY_CERT_BYTES * 2 {
+        let mut remaining = meta.len() as usize;
+        if remaining > 0 && remaining <= MAX_ATTACHMENT_BYTES + 4096 {
             if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
-                let zeros = vec![0u8; len];
-                let _ = f.write_all(&zeros);
+                let zeros = [0u8; 64 * 1024];
+                while remaining > 0 {
+                    let chunk = remaining.min(zeros.len());
+                    if f.write_all(&zeros[..chunk]).is_err() {
+                        break;
+                    }
+                    remaining -= chunk;
+                }
                 let _ = f.sync_all();
             }
         }
     }
     let _ = std::fs::remove_file(path);
+}
+
+fn remap_item_blob_ids(item: &mut ItemInput) {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for att in &mut item.meta.attachments {
+        let new_id = random_id();
+        map.insert(att.blob_id.clone(), new_id.clone());
+        att.blob_id = new_id;
+    }
+    for cf in &mut item.secret.custom_fields {
+        if let Some(ref bid) = cf.blob_id {
+            if let Some(new_id) = map.get(bid) {
+                cf.blob_id = Some(new_id.clone());
+            }
+        }
+    }
+    for up in &mut item.blob_uploads {
+        if let Some(new_id) = map.get(&up.blob_id) {
+            up.blob_id = new_id.clone();
+        }
+    }
 }
 
 fn cleanup_stale_ephemeral_dir(eph_dir: &Path) {

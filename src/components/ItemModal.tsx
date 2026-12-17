@@ -1,5 +1,6 @@
 import { ClipboardEvent, DragEvent, useRef, useState } from "react";
 import {
+  AlignLeft,
   ArrowLeft,
   Braces,
   ChevronDown,
@@ -10,14 +11,18 @@ import {
   Eye,
   EyeOff,
   FileKey2,
+  FileText,
   HelpCircle,
   KeyRound,
   Lock,
+  LockOpen,
+  Paperclip,
   Plus,
   QrCode,
   Server,
   Shield,
   Trash2,
+  Type,
   Upload,
   User,
   X,
@@ -25,14 +30,26 @@ import {
 } from "lucide-react";
 import {
   api,
+  AttachmentMeta,
+  BlobUpload,
   Category,
   CustomField,
+  CustomFieldKind,
   ItemDetail,
   ItemInput,
   ItemRecord,
   Lifecycle,
   TotpAlgorithm,
 } from "@/lib/api";
+import {
+  BINARY_EXTS,
+  bytesToBase64,
+  fileBadgeLabel,
+  formatFileSize,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ITEM_ATTACHMENTS_BYTES,
+  readFileAsBlobUpload,
+} from "@/lib/files";
 import {
   ACCESS_META,
   accessToBackend,
@@ -74,21 +91,26 @@ const CAT_GRID_PRIMARY: Category[] = [
   "infra",
 ];
 
-const MAX_KEY_BYTES = 256 * 1024;
-const BINARY_KEY_EXTS = new Set(["p12", "pfx", "jks", "keystore", "der", "bin", "kdbx"]);
+const INFRA_PROTOCOLS = [
+  { value: "ssh", label: "SSH", defaultPort: "22" },
+  { value: "postgres", label: "PostgreSQL", defaultPort: "5432" },
+  { value: "mysql", label: "MySQL", defaultPort: "3306" },
+  { value: "redis", label: "Redis", defaultPort: "6379" },
+  { value: "rdp", label: "RDP", defaultPort: "3389" },
+  { value: "other", label: "其他", defaultPort: "" },
+] as const;
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
+const INFRA_DEFAULT_PORTS = new Set<string>(
+  INFRA_PROTOCOLS.map((p) => p.defaultPort).filter(Boolean)
+);
 
-function formatBytes(n: number): string {
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${n} B`;
+function suggestKvKeyFromFilename(filename: string): string {
+  const clean = filename
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toUpperCase()
+    .slice(0, 32);
+  return clean || "FILE_SECRET";
 }
 
 function CatIcon({ cat, className = "size-5" }: { cat: Category; className?: string }) {
@@ -139,8 +161,24 @@ export function ItemModal({
   const [url, setUrl] = useState(rec?.meta.url ?? "");
   const [host, setHost] = useState(rec?.meta.host ?? "");
   const [port, setPort] = useState(rec?.meta.port ? String(rec.meta.port) : "22");
+  const [protocol, setProtocol] = useState(rec?.meta.protocol ?? "ssh");
+  const [jumpHost, setJumpHost] = useState(rec?.meta.jump_host ?? "");
   const [macAddress, setMacAddress] = useState(rec?.meta.mac_address ?? "");
   const [assetId, setAssetId] = useState(rec?.meta.asset_id ?? "");
+
+  // Coexisting multi-auth fields for `infra` (all additive, none forced open on new item)
+  const [showInfraPassword, setShowInfraPassword] = useState(() =>
+    Boolean(rec?.category === "infra" && (rec.meta.username || sec?.primary) && (!sec?.ssh_key || sec?.primary))
+  );
+  const [infraSshKey, setInfraSshKey] = useState(sec?.ssh_key ?? "");
+  const [infraSshFilename, setInfraSshFilename] = useState(rec?.meta.ssh_key_filename ?? "");
+  const [infraSshPassphrase, setInfraSshPassphrase] = useState(sec?.ssh_passphrase ?? "");
+  const [showInfraSshPassphrase, setShowInfraSshPassphrase] = useState(false);
+  const [showInfraSsh, setShowInfraSsh] = useState(Boolean(sec?.ssh_key));
+  const [revealInfraSshEditor, setRevealInfraSshEditor] = useState(!isEdit || !sec?.ssh_key);
+  const [infraAuthToken, setInfraAuthToken] = useState(sec?.auth_token ?? "");
+  const [showInfraTokenVal, setShowInfraTokenVal] = useState(false);
+  const [showInfraToken, setShowInfraToken] = useState(Boolean(sec?.auth_token));
 
   // Token expiry (ONLY for category === "token")
   const initTtl = rec?.meta.ttl_seconds ?? 86400;
@@ -150,7 +188,7 @@ export function ItemModal({
     String(Math.max(1, Math.round(initTtl / 3600)))
   );
 
-  // TOTP
+  // TOTP (shared by `totp`, `login`, and `infra`)
   const [showLoginTotp, setShowLoginTotp] = useState(Boolean(sec?.totp?.secret));
   const [manualTotp, setManualTotp] = useState(Boolean(sec?.totp?.secret));
   const [totpSecret, setTotpSecret] = useState(sec?.totp?.secret ?? "");
@@ -180,16 +218,33 @@ export function ItemModal({
     return "";
   });
 
-  // KV / custom fields (exclude passphrase when editing key_cert to avoid duplication)
+  // KV / custom fields (supports text / multiline / encrypted file)
   const [customFields, setCustomFields] = useState<CustomField[]>(() => {
     const base = sec?.custom_fields?.length
       ? rec?.category === "key_cert"
         ? sec.custom_fields.filter((f) => f.key.toLowerCase() !== "passphrase")
         : sec.custom_fields
       : [];
-    if (base.length > 0) return base;
-    return rec?.category === "kv" ? [{ key: "", value: "", is_secret: true }] : [];
+    const normalized: CustomField[] = base.map((f) => ({
+      ...f,
+      kind:
+        f.kind ??
+        (f.blob_id ? "file" : f.value.includes("\n") ? "multiline" : "text"),
+    }));
+    if (normalized.length > 0) return normalized;
+    return rec?.category === "kv" ? [{ key: "", value: "", is_secret: true, kind: "text" }] : [];
   });
+  const [revealedKvRows, setRevealedKvRows] = useState<Record<number, boolean>>({});
+  const [kvFilePickRow, setKvFilePickRow] = useState<number | null>(null);
+
+  // Encrypted attachments (`vault_blobs`): holds metadata for BOTH KV file fields & general attachments
+  const [attachments, setAttachments] = useState<AttachmentMeta[]>(
+    () => rec?.meta.attachments ?? []
+  );
+  const [pendingUploads, setPendingUploads] = useState<Record<string, BlobUpload>>({});
+  const [showGeneralAttZone, setShowGeneralAttZone] = useState(() =>
+    Boolean(rec?.meta.attachments?.some((a) => !a.field_key))
+  );
 
   // Default AI access: "auto" (auto-allow) for all newly created items
   const [aiAccess, setAiAccess] = useState<AiAccess>(
@@ -212,6 +267,9 @@ export function ItemModal({
   const envFileRef = useRef<HTMLInputElement>(null);
   const keyFileRef = useRef<HTMLInputElement>(null);
   const pubKeyFileRef = useRef<HTMLInputElement>(null);
+  const infraSshFileRef = useRef<HTMLInputElement>(null);
+  const kvFieldFileRef = useRef<HTMLInputElement>(null);
+  const generalAttFileRef = useRef<HTMLInputElement>(null);
 
   // Strictly read-only alphanumeric AI ref (`[a-z0-9]` + 6-char unique suffix)
   const otherHandles = existingHandles.filter((h) => h !== rec?.meta.handle);
@@ -223,9 +281,138 @@ export function ItemModal({
     setCategory(cat);
     setLifecycle("long_term");
     if (cat === "kv" && customFields.length === 0) {
-      setCustomFields([{ key: "", value: "", is_secret: true }]);
+      setCustomFields([{ key: "", value: "", is_secret: true, kind: "text" }]);
     }
     setStep(2);
+  };
+
+  const totalAttachmentsBytes = attachments.reduce((acc, a) => acc + a.size, 0);
+
+  const attachKvFieldFile = async (rowIdx: number, file: File) => {
+    try {
+      const prevBlobId = customFields[rowIdx]?.blob_id ?? undefined;
+      const prevSize = prevBlobId
+        ? attachments.find((a) => a.blob_id === prevBlobId)?.size ?? 0
+        : 0;
+      if (totalAttachmentsBytes - prevSize + file.size > MAX_ITEM_ATTACHMENTS_BYTES) {
+        setErr(
+          `当前条目附件总大小超过上限（最大 ${MAX_ITEM_ATTACHMENTS_BYTES / (1024 * 1024)} MB）`
+        );
+        return;
+      }
+      const { upload, size, isBinary } = await readFileAsBlobUpload(file);
+      const suggestedKey =
+        customFields[rowIdx]?.key.trim() || suggestKvKeyFromFilename(file.name);
+      setErr(null);
+      setPendingUploads((prev) => {
+        const next = { ...prev };
+        if (prevBlobId) delete next[prevBlobId];
+        next[upload.blob_id] = upload;
+        return next;
+      });
+      setAttachments((prev) => [
+        ...prev.filter((a) => a.blob_id !== prevBlobId),
+        {
+          blob_id: upload.blob_id,
+          filename: upload.filename,
+          size,
+          sha256: "",
+          is_binary: isBinary,
+          field_key: suggestedKey,
+          alias: null,
+          ai_accessible: true,
+        },
+      ]);
+      setCustomFields((prev) =>
+        prev.map((x, i) =>
+          i === rowIdx
+            ? {
+                ...x,
+                key: suggestedKey,
+                value: "",
+                kind: "file",
+                blob_id: upload.blob_id,
+              }
+            : x
+        )
+      );
+    } catch (e) {
+      setErr(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  const addGeneralAttachmentFiles = async (files: FileList | File[]) => {
+    let runningTotal = totalAttachmentsBytes;
+    const newMetas: AttachmentMeta[] = [];
+    const newUploads: Record<string, BlobUpload> = {};
+    try {
+      for (const file of Array.from(files)) {
+        if (runningTotal + file.size > MAX_ITEM_ATTACHMENTS_BYTES) {
+          throw new Error(
+            `当前条目附件总大小超过上限（最大 ${MAX_ITEM_ATTACHMENTS_BYTES / (1024 * 1024)} MB）`
+          );
+        }
+        const { upload, size, isBinary } = await readFileAsBlobUpload(file);
+        runningTotal += size;
+        newUploads[upload.blob_id] = upload;
+        newMetas.push({
+          blob_id: upload.blob_id,
+          filename: upload.filename,
+          size,
+          sha256: "",
+          is_binary: isBinary,
+          field_key: null,
+          alias: null,
+          ai_accessible: true,
+        });
+      }
+      if (newMetas.length > 0) {
+        setErr(null);
+        setShowGeneralAttZone(true);
+        setPendingUploads((prev) => ({ ...prev, ...newUploads }));
+        setAttachments((prev) => [...prev, ...newMetas]);
+      }
+    } catch (e) {
+      setErr(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  const removeAttachmentById = (blobId: string) => {
+    setAttachments((prev) => prev.filter((a) => a.blob_id !== blobId));
+    setPendingUploads((prev) => {
+      const next = { ...prev };
+      delete next[blobId];
+      return next;
+    });
+  };
+
+  const handleInfraSshFileImport = async (file: File) => {
+    if (file.size === 0) {
+      setErr("所选私钥文件为空");
+      return;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setErr(`私钥文件超过上限（最大 ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB）`);
+      return;
+    }
+    try {
+      const text = await file.text();
+      setInfraSshKey(text);
+      setInfraSshFilename(file.name);
+      setShowInfraSsh(true);
+      setRevealInfraSshEditor(true);
+      setErr(null);
+    } catch (e) {
+      setErr(`读取私钥文件失败：${e}`);
+    }
+  };
+
+  const handleProtocolChange = (nextProto: string) => {
+    setProtocol(nextProto);
+    const preset = INFRA_PROTOCOLS.find((p) => p.value === nextProto);
+    if (preset && preset.defaultPort && (!port.trim() || INFRA_DEFAULT_PORTS.has(port.trim()))) {
+      setPort(preset.defaultPort);
+    }
   };
 
   const applyTotpParsed = (parsed: {
@@ -282,8 +469,8 @@ export function ItemModal({
       setErr("所选文件为空");
       return;
     }
-    if (file.size > MAX_KEY_BYTES) {
-      const msg = `密钥文件超过上限（最大 ${MAX_KEY_BYTES / 1024} KB）`;
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      const msg = `密钥文件超过上限（最大 ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB）`;
       setErr(msg);
       setSmartHint(msg);
       return;
@@ -293,7 +480,7 @@ export function ItemModal({
       const ext = file.name.includes(".")
         ? file.name.split(".").pop()?.toLowerCase() ?? ""
         : "";
-      let isBin = BINARY_KEY_EXTS.has(ext) || bytes.includes(0);
+      let isBin = BINARY_EXTS.has(ext) || bytes.includes(0);
       let decodedText = "";
       if (!isBin) {
         try {
@@ -321,8 +508,8 @@ export function ItemModal({
         setLifecycle("long_term");
         setDetectedNote(
           isBin
-            ? `已导入二进制密钥文件 ${file.name}（${formatBytes(bytes.length)}）`
-            : `已导入密钥文件 ${file.name}（${formatBytes(bytes.length)}）`
+            ? `已导入二进制密钥文件 ${file.name}（${formatFileSize(bytes.length)}）`
+            : `已导入密钥文件 ${file.name}（${formatFileSize(bytes.length)}）`
         );
         setStep(2);
       }
@@ -332,8 +519,8 @@ export function ItemModal({
   };
 
   const handlePublicKeyFileImport = async (file: File) => {
-    if (file.size > MAX_KEY_BYTES) {
-      setErr(`公钥文件超过上限（最大 ${MAX_KEY_BYTES / 1024} KB）`);
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setErr(`公钥文件超过上限（最大 ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB）`);
       return;
     }
     try {
@@ -446,6 +633,42 @@ export function ItemModal({
       setStep(2);
       return;
     }
+    if (/^(postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?):\/\//i.test(v)) {
+      try {
+        const parsed = new URL(v);
+        const scheme = parsed.protocol.replace(":", "").toLowerCase();
+        const proto = scheme.startsWith("postgres")
+          ? "postgres"
+          : scheme.startsWith("mysql")
+            ? "mysql"
+            : scheme.startsWith("redis")
+              ? "redis"
+              : "other";
+        setCategory("infra");
+        setLifecycle("long_term");
+        setProtocol(proto);
+        if (parsed.hostname) setHost(parsed.hostname);
+        if (parsed.port) {
+          setPort(parsed.port);
+        } else {
+          const def = INFRA_PROTOCOLS.find((p) => p.value === proto)?.defaultPort ?? "";
+          if (def) setPort(def);
+        }
+        if (parsed.username) setUsername(decodeURIComponent(parsed.username));
+        if (parsed.password) setPrimary(decodeURIComponent(parsed.password));
+        if (parsed.username || parsed.password) setShowInfraPassword(true);
+        setInfraAuthToken(v);
+        setShowInfraToken(true);
+        if (!title.trim()) {
+          setTitle(`${proto.toUpperCase()} · ${parsed.hostname || "连接"}`);
+        }
+        setDetectedNote("已识别为数据库连接串并自动拆分主机与账号");
+        setStep(2);
+        return;
+      } catch {
+        // Fall through to other matchers
+      }
+    }
     if (v.includes("\n") && v.includes("=")) {
       const parsed = parseEnvText(v);
       if (parsed.length > 0) {
@@ -457,7 +680,7 @@ export function ItemModal({
     }
   };
 
-  const handleKvPaste = (e: ClipboardEvent<HTMLInputElement>, rowIdx: number) => {
+  const handleKvKeyPaste = (e: ClipboardEvent<HTMLInputElement>, rowIdx: number) => {
     const text = e.clipboardData.getData("text");
     if (!text.includes("\n") || !text.includes("=")) return;
     const parsed = parseEnvText(text);
@@ -469,6 +692,29 @@ export function ItemModal({
         return next;
       });
     }
+  };
+
+  const handleKvValuePaste = (e: ClipboardEvent<HTMLInputElement>, rowIdx: number) => {
+    const text = e.clipboardData.getData("text");
+    if (!text.includes("\n")) return;
+    // If the key is empty and pasted text looks like multi-line .env, split into rows;
+    // otherwise smoothly upgrade this single row into a multi-line textarea preserving newlines!
+    if (!customFields[rowIdx]?.key.trim() && text.includes("=")) {
+      const parsed = parseEnvText(text);
+      if (parsed.length > 1) {
+        e.preventDefault();
+        setCustomFields((prev) => {
+          const next = [...prev];
+          next.splice(rowIdx, 1, ...parsed);
+          return next;
+        });
+        return;
+      }
+    }
+    e.preventDefault();
+    setCustomFields((prev) =>
+      prev.map((x, i) => (i === rowIdx ? { ...x, value: text, kind: "multiline" } : x))
+    );
   };
 
   const parseEnvText = (rawText: string): CustomField[] => {
@@ -491,6 +737,7 @@ export function ItemModal({
           key,
           value: val,
           is_secret: secretKeyRe.test(key),
+          kind: (val.includes("\n") ? "multiline" : "text") as CustomFieldKind,
         };
       })
       .filter((f) => Boolean(f.key));
@@ -546,7 +793,7 @@ export function ItemModal({
       .filter(Boolean);
 
     const hasTotp =
-      (category === "totp" || (category === "login" && showLoginTotp)) &&
+      (category === "totp" || ((category === "login" || category === "infra") && showLoginTotp)) &&
       Boolean(totpSecret.trim());
 
     let ttlSecs: number | null = null;
@@ -562,10 +809,57 @@ export function ItemModal({
       }
     }
 
-    const cleanFields = customFields.filter((f) => f.key.trim() || f.value.trim());
+    const cleanFields: CustomField[] = customFields
+      .filter((f) => {
+        if (f.kind === "file") return Boolean(f.blob_id);
+        return Boolean(f.key.trim() || f.value.trim());
+      })
+      .map((f) => ({
+        key: f.key.trim() || (f.kind === "file" ? "FILE_SECRET" : ""),
+        value: f.kind === "file" ? "" : f.value,
+        is_secret: f.is_secret,
+        kind: f.kind ?? (f.value.includes("\n") ? "multiline" : "text"),
+        blob_id: f.kind === "file" ? (f.blob_id ?? null) : null,
+      }));
     if (category === "key_cert" && passphrase) {
-      cleanFields.unshift({ key: "passphrase", value: passphrase, is_secret: true });
+      cleanFields.unshift({
+        key: "passphrase",
+        value: passphrase,
+        is_secret: true,
+        kind: "text",
+        blob_id: null,
+      });
     }
+
+    // Reconcile AttachmentMeta: keep general attachments (`!field_key`) + active KV file field attachments
+    const activeFieldBlobIds = new Set(
+      cleanFields.filter((f) => f.kind === "file" && f.blob_id).map((f) => f.blob_id as string)
+    );
+    const finalAttachments: AttachmentMeta[] = attachments
+      .filter((a) => !a.field_key || activeFieldBlobIds.has(a.blob_id))
+      .map((a) => {
+        if (a.field_key) {
+          const cf = cleanFields.find((f) => f.blob_id === a.blob_id);
+          return { ...a, field_key: cf?.key || a.field_key };
+        }
+        return a;
+      });
+    const activeBlobSet = new Set(finalAttachments.map((a) => a.blob_id));
+    const blobUploads: BlobUpload[] = Object.values(pendingUploads).filter((u) =>
+      activeBlobSet.has(u.blob_id)
+    );
+
+    const hasInfraPwd = category === "infra" && showInfraPassword;
+    const hasInfraSsh = category === "infra" && showInfraSsh && Boolean(infraSshKey.trim());
+    const hasInfraTok = category === "infra" && showInfraToken && Boolean(infraAuthToken.trim());
+    const effectiveUsername =
+      category === "infra" && !hasInfraPwd && !hasInfraSsh ? null : username.trim() || null;
+    const effectivePrimary =
+      category === "totp"
+        ? null
+        : category === "infra" && !hasInfraPwd
+          ? null
+          : primary || null;
 
     const input: ItemInput = {
       id: rec?.id ?? null,
@@ -577,11 +871,13 @@ export function ItemModal({
       meta: {
         title: title.trim(),
         handle: finalHandle,
-        username: username.trim() || null,
+        username: effectiveUsername,
         url: url.trim() || null,
         provider: rec?.meta.provider ?? null,
         host: category === "infra" ? host.trim() || null : null,
         port: category === "infra" && port.trim() ? Number(port) || null : null,
+        protocol: category === "infra" ? protocol || null : null,
+        jump_host: category === "infra" ? jumpHost.trim() || null : null,
         mac_address: category === "infra" ? macAddress.trim() || null : null,
         asset_id: category === "infra" ? assetId.trim() || null : null,
         token_type: rec?.meta.token_type ?? null,
@@ -595,13 +891,20 @@ export function ItemModal({
         key_filename: category === "key_cert" ? keyFilename.trim() || null : null,
         key_format: category === "key_cert" ? rec?.meta.key_format ?? null : null,
         is_binary: category === "key_cert" ? isBinaryKey : false,
-        public_key: category === "key_cert" ? publicKey.trim() || null : null,
+        public_key:
+          category === "key_cert" || (category === "infra" && hasInfraSsh)
+            ? publicKey.trim() || null
+            : null,
         key_fingerprint: category === "key_cert" ? rec?.meta.key_fingerprint ?? null : null,
         key_bytes: category === "key_cert" ? keyByteSize || null : null,
         key_lines: category === "key_cert" ? rec?.meta.key_lines ?? null : null,
+        has_ssh_key: hasInfraSsh,
+        ssh_key_filename: hasInfraSsh ? infraSshFilename.trim() || null : null,
+        has_auth_token: hasInfraTok,
+        attachments: finalAttachments,
       },
       secret: {
-        primary: category === "totp" ? null : primary || null,
+        primary: effectivePrimary,
         totp: hasTotp
           ? {
               secret: totpSecret.trim(),
@@ -613,7 +916,11 @@ export function ItemModal({
             }
           : null,
         custom_fields: cleanFields,
+        ssh_key: hasInfraSsh ? infraSshKey : null,
+        ssh_passphrase: hasInfraSsh && infraSshPassphrase ? infraSshPassphrase : null,
+        auth_token: hasInfraTok ? infraAuthToken : null,
       },
+      blob_uploads: blobUploads,
     };
 
     setSaving(true);
@@ -1141,10 +1448,36 @@ export function ItemModal({
                     </div>
                   )}
 
-                  {/* Server & Devices */}
+                  {/* Server & Devices (coexisting multi-auth) */}
                   {category === "infra" && (
                     <>
-                      <div className="grid grid-cols-[1fr_120px] gap-4">
+                      <div>
+                        <div className="flex items-baseline gap-2 mb-1.5">
+                          <span className="text-sm font-medium text-ink">协议 / 类型</span>
+                          <span className="text-xs text-ink-3">可选 · 切换时自动填充默认端口</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {INFRA_PROTOCOLS.map((p) => {
+                            const active = protocol === p.value;
+                            return (
+                              <button
+                                key={p.value}
+                                type="button"
+                                onClick={() => handleProtocolChange(p.value)}
+                                className={`h-8 px-3 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                                  active
+                                    ? "border-accent bg-accent-soft text-accent-ink"
+                                    : "border-line bg-window text-ink-2 hover:border-line-strong hover:text-ink"
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-[1fr_116px] gap-4">
                         <div>
                           <div className="text-sm font-medium text-ink mb-1.5">主机地址</div>
                           <label className="field h-10 flex items-center px-3">
@@ -1169,40 +1502,464 @@ export function ItemModal({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <div className="text-sm font-medium text-ink mb-1.5">用户名</div>
-                          <label className="field h-10 flex items-center px-3">
-                            <input
-                              value={username}
-                              onChange={(e) => setUsername(e.target.value)}
-                              placeholder="root"
-                              className="flex-1 min-w-0 bg-transparent outline-none text-base text-ink placeholder:text-ink-3"
-                            />
-                          </label>
+                      {/* Additive Auth Methods Section */}
+                      <div className="flex flex-col gap-3">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-sm font-medium text-ink">登录方式</span>
+                          <span className="text-xs text-ink-3">
+                            按需添加，同一台服务器可叠加多种方式
+                          </span>
                         </div>
-                        <div>
-                          <div className="text-sm font-medium text-ink mb-1.5">
-                            密码或私钥
+
+                        {/* 1. Username + Password card */}
+                        {showInfraPassword && (
+                          <div className="rounded-xl border border-line bg-group/60 p-3.5 flex flex-col gap-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-sm font-medium text-ink">账号密码</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowInfraPassword(false);
+                                  setPrimary("");
+                                  if (!showInfraSsh) setUsername("");
+                                }}
+                                className="text-xs text-ink-3 hover:text-bad cursor-pointer"
+                              >
+                                移除
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-3">
+                              <label className="field h-10 flex items-center px-3 bg-window">
+                                <input
+                                  value={username}
+                                  onChange={(e) => setUsername(e.target.value)}
+                                  placeholder="用户名（如 root / postgres）"
+                                  className="flex-1 min-w-0 bg-transparent outline-none text-sm text-ink placeholder:text-ink-3"
+                                />
+                              </label>
+                              <label className="field h-10 flex items-center gap-1 px-3 bg-window">
+                                <input
+                                  type={showPrimary ? "text" : "password"}
+                                  value={primary}
+                                  onChange={(e) => setPrimary(e.target.value)}
+                                  placeholder="登录密码"
+                                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13.5px] text-ink placeholder:text-ink-3"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPrimary(generateStrongPassword(20));
+                                    setShowPrimary(true);
+                                  }}
+                                  title="生成强密码"
+                                  aria-label="生成强密码"
+                                  className={PLAIN_ICON_BTN_CLS}
+                                >
+                                  <Dices className="size-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowPrimary((s) => !s)}
+                                  aria-label={showPrimary ? "隐藏" : "显示"}
+                                  className={`${PLAIN_ICON_BTN_CLS} -mr-1`}
+                                >
+                                  {showPrimary ? (
+                                    <EyeOff className="size-4" />
+                                  ) : (
+                                    <Eye className="size-4" />
+                                  )}
+                                </button>
+                              </label>
+                            </div>
                           </div>
-                          <label className="field h-10 flex items-center gap-1 px-3">
-                            <input
-                              type={showPrimary ? "text" : "password"}
-                              value={primary}
-                              onChange={(e) => setPrimary(e.target.value)}
-                              placeholder="输入密码或粘贴私钥"
-                              className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[14px] text-ink placeholder:text-ink-3"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowPrimary((s) => !s)}
-                              aria-label={showPrimary ? "隐藏" : "显示"}
-                              className={`${PLAIN_ICON_BTN_CLS} -mr-1`}
+                        )}
+
+                        {/* 2. SSH Private Key card */}
+                        {showInfraSsh && (
+                          <div
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const f = e.dataTransfer.files?.[0];
+                              if (f) handleInfraSshFileImport(f);
+                            }}
+                            className="rounded-xl border border-line bg-group/60 p-3.5 flex flex-col gap-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileKey2 className="size-4 text-ink-2 shrink-0" />
+                                <span className="text-sm font-medium text-ink">SSH 私钥</span>
+                                {infraSshFilename && (
+                                  <span className="px-2 py-0.5 rounded-md bg-window border border-line font-mono text-[11px] text-ink-2 truncate">
+                                    {infraSshFilename}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => infraSshFileRef.current?.click()}
+                                  className="text-xs text-accent-ink hover:underline flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Upload className="size-3.5" />
+                                  选择私钥文件
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowInfraSsh(false);
+                                    setInfraSshKey("");
+                                    setInfraSshFilename("");
+                                    setInfraSshPassphrase("");
+                                  }}
+                                  className="text-xs text-ink-3 hover:text-bad cursor-pointer"
+                                >
+                                  移除
+                                </button>
+                                <input
+                                  ref={infraSshFileRef}
+                                  type="file"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    e.target.value = "";
+                                    if (f) handleInfraSshFileImport(f);
+                                  }}
+                                />
+                              </div>
+                            </div>
+
+                            {!showInfraPassword && (
+                              <label className="field h-9 flex items-center px-3 bg-window">
+                                <input
+                                  value={username}
+                                  onChange={(e) => setUsername(e.target.value)}
+                                  placeholder="SSH 用户名（如 root / ubuntu / deploy）"
+                                  className="flex-1 min-w-0 bg-transparent outline-none text-sm text-ink placeholder:text-ink-3"
+                                />
+                              </label>
+                            )}
+
+                            {!revealInfraSshEditor && infraSshKey ? (
+                              <div className="flex items-center justify-between gap-3 rounded-lg bg-window border border-line px-3 py-2">
+                                <div className="text-xs text-ink-2">
+                                  已保存私钥 · {infraSshKey.split("\n").length} 行 ·{" "}
+                                  {formatFileSize(new TextEncoder().encode(infraSshKey).length)}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setRevealInfraSshEditor(true)}
+                                  className="text-xs text-accent-ink hover:underline cursor-pointer"
+                                >
+                                  查看 / 修改
+                                </button>
+                              </div>
+                            ) : (
+                              <textarea
+                                value={infraSshKey}
+                                onChange={(e) => setInfraSshKey(e.target.value)}
+                                spellCheck={false}
+                                rows={4}
+                                placeholder={"粘贴多行 SSH 私钥（-----BEGIN OPENSSH PRIVATE KEY-----），或直接拖入 .pem / id_ed25519 文件"}
+                                className="w-full bg-window rounded-lg border border-line px-3 py-2 outline-none focus:border-accent-line font-mono text-xs leading-relaxed text-ink placeholder:text-ink-3 whitespace-pre overflow-x-auto resize-y"
+                              />
+                            )}
+
+                            <div className="grid grid-cols-2 gap-3">
+                              <label className="field h-9 flex items-center gap-1 px-2.5 bg-window">
+                                <input
+                                  type={showInfraSshPassphrase ? "text" : "password"}
+                                  value={infraSshPassphrase}
+                                  onChange={(e) => setInfraSshPassphrase(e.target.value)}
+                                  placeholder="私钥密码短语 Passphrase（可选）"
+                                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-xs text-ink placeholder:text-ink-3"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowInfraSshPassphrase((v) => !v)}
+                                  className={`${PLAIN_ICON_BTN_CLS} -mr-1`}
+                                  aria-label={showInfraSshPassphrase ? "隐藏" : "显示"}
+                                >
+                                  {showInfraSshPassphrase ? (
+                                    <EyeOff className="size-3.5" />
+                                  ) : (
+                                    <Eye className="size-3.5" />
+                                  )}
+                                </button>
+                              </label>
+                              <label className="field h-9 flex items-center px-2.5 bg-window">
+                                <input
+                                  value={publicKey}
+                                  onChange={(e) => setPublicKey(e.target.value)}
+                                  placeholder="对应公钥 ssh-ed25519…（可选）"
+                                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-xs text-ink placeholder:text-ink-3"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="text-xs text-ink-3 truncate">
+                              {infraSshFilename
+                                ? `已从文件 ${infraSshFilename} 导入，直接加密保存在 Siphon（原文件可删除）`
+                                : "支持直接粘贴多行私钥或拖入私钥文件，均加密保存在 Siphon"}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 3. Connection URI / Access Token card */}
+                        {showInfraToken && (
+                          <div className="rounded-xl border border-line bg-group/60 p-3.5 flex flex-col gap-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-sm font-medium text-ink">连接串 / 访问令牌</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowInfraToken(false);
+                                  setInfraAuthToken("");
+                                }}
+                                className="text-xs text-ink-3 hover:text-bad cursor-pointer"
+                              >
+                                移除
+                              </button>
+                            </div>
+                            <label className="field h-10 flex items-center gap-1 px-3 bg-window">
+                              <input
+                                type={showInfraTokenVal ? "text" : "password"}
+                                value={infraAuthToken}
+                                onChange={(e) => setInfraAuthToken(e.target.value)}
+                                placeholder="例如 postgres://user:pass@host:5432/db 或管理 Token"
+                                className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13.5px] text-ink placeholder:text-ink-3"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowInfraTokenVal((v) => !v)}
+                                className={`${PLAIN_ICON_BTN_CLS} -mr-1`}
+                                aria-label={showInfraTokenVal ? "隐藏" : "显示"}
+                              >
+                                {showInfraTokenVal ? (
+                                  <EyeOff className="size-4" />
+                                ) : (
+                                  <Eye className="size-4" />
+                                )}
+                              </button>
+                            </label>
+                          </div>
+                        )}
+
+                        {/* 4. TOTP card (bastion / PAM 2FA) */}
+                        {showLoginTotp && (
+                          <div>
+                            <div className="flex items-center justify-between mb-1.5">
+                              <span className="text-sm font-medium text-ink">
+                                两步验证（堡垒机 / PAM 动态码）
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowLoginTotp(false);
+                                  setTotpSecret("");
+                                }}
+                                className="text-xs text-ink-3 hover:text-bad cursor-pointer"
+                              >
+                                移除
+                              </button>
+                            </div>
+                            {renderTotpZone()}
+                          </div>
+                        )}
+
+                        {/* 5. TLS / Client Certificate / Network Config card */}
+                        {(() => {
+                          const infraFiles = attachments.filter((a) => !a.field_key);
+                          if (!showGeneralAttZone && infraFiles.length === 0) return null;
+                          return (
+                            <div
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                if (e.dataTransfer.files?.length) {
+                                  addGeneralAttachmentFiles(e.dataTransfer.files);
+                                }
+                              }}
+                              className="rounded-xl border border-line bg-group/60 p-3.5 flex flex-col gap-2"
                             >
-                              {showPrimary ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                            </button>
-                          </label>
-                        </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Paperclip className="size-3.5 text-ink-2 shrink-0" />
+                                  <span className="text-sm font-medium text-ink">
+                                    TLS / 连接证书
+                                  </span>
+                                  <span className="text-xs text-ink-3 truncate">
+                                    如数据库 ca.crt、mTLS 客户端证书、.ovpn、kubeconfig
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => generalAttFileRef.current?.click()}
+                                    className="text-xs text-accent-ink hover:underline cursor-pointer"
+                                  >
+                                    + 选择文件
+                                  </button>
+                                  {infraFiles.length === 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowGeneralAttZone(false)}
+                                      className="text-xs text-ink-3 hover:text-bad cursor-pointer"
+                                    >
+                                      移除
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {infraFiles.length === 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => generalAttFileRef.current?.click()}
+                                  className="w-full rounded-lg border border-dashed border-line-strong bg-window/70 hover:bg-window px-3 py-3 text-xs text-ink-2 flex items-center justify-center gap-2 transition cursor-pointer"
+                                >
+                                  <Upload className="size-3.5 text-ink-3" />
+                                  点击选择或拖入证书/配置文件（最大 10 MB，加密存在 Siphon）
+                                </button>
+                              ) : (
+                                <div className="flex flex-col gap-1.5">
+                                  {infraFiles.map((att) => (
+                                    <div
+                                      key={att.blob_id}
+                                      className="rounded-lg bg-window border border-line/80 px-3 py-2 flex items-center gap-2.5"
+                                    >
+                                      <span className="size-7 rounded-md bg-group grid place-items-center text-ink-2 shrink-0">
+                                        {att.is_binary ? (
+                                          <FileKey2 className="size-3.5" />
+                                        ) : (
+                                          <FileText className="size-3.5" />
+                                        )}
+                                      </span>
+                                      <div className="flex-1 min-w-0">
+                                        <div className="text-xs font-medium font-mono text-ink truncate">
+                                          {att.filename}
+                                        </div>
+                                        <div className="text-[11px] text-ink-3">
+                                          {fileBadgeLabel(att.filename, att.is_binary)} ·{" "}
+                                          {formatFileSize(att.size)} · 加密保存在 Siphon
+                                        </div>
+                                      </div>
+                                      {aiAccess !== "off" && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAttachments((prev) =>
+                                              prev.map((a) =>
+                                                a.blob_id === att.blob_id
+                                                  ? { ...a, ai_accessible: !a.ai_accessible }
+                                                  : a
+                                              )
+                                            )
+                                          }
+                                          className={`h-6 px-2 rounded-md text-[11px] border transition cursor-pointer shrink-0 ${
+                                            att.ai_accessible
+                                              ? "border-accent-line bg-accent-soft text-accent-ink"
+                                              : "border-line bg-group text-ink-3 hover:text-ink"
+                                          }`}
+                                        >
+                                          {att.ai_accessible ? "AI 可引用" : "仅自己可见"}
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => removeAttachmentById(att.blob_id)}
+                                        aria-label="移除文件"
+                                        className="size-6 rounded-md grid place-items-center text-ink-3 hover:text-bad hover:bg-hover cursor-pointer shrink-0"
+                                      >
+                                        <X className="size-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        <input
+                          ref={generalAttFileRef}
+                          type="file"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files?.length) {
+                              addGeneralAttachmentFiles(e.target.files);
+                            }
+                            e.target.value = "";
+                          }}
+                        />
+
+                        {/* Equal-tier additive login method triggers */}
+                        {(!showInfraPassword ||
+                          !showInfraSsh ||
+                          !showLoginTotp ||
+                          !showInfraToken ||
+                          (!showGeneralAttZone && !attachments.some((a) => !a.field_key))) && (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {!showInfraPassword && (
+                              <button
+                                type="button"
+                                onClick={() => setShowInfraPassword(true)}
+                                className="h-8 px-3 rounded-lg border border-dashed border-line-strong text-xs font-medium text-ink-2 hover:text-accent-ink hover:border-accent-line hover:bg-accent-soft inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Plus className="size-3.5" />
+                                账号密码
+                              </button>
+                            )}
+                            {!showInfraSsh && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowInfraSsh(true);
+                                  setRevealInfraSshEditor(true);
+                                }}
+                                className="h-8 px-3 rounded-lg border border-dashed border-line-strong text-xs font-medium text-ink-2 hover:text-accent-ink hover:border-accent-line hover:bg-accent-soft inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Plus className="size-3.5" />
+                                SSH 私钥
+                              </button>
+                            )}
+                            {!showInfraToken && (
+                              <button
+                                type="button"
+                                onClick={() => setShowInfraToken(true)}
+                                className="h-8 px-3 rounded-lg border border-dashed border-line-strong text-xs font-medium text-ink-2 hover:text-accent-ink hover:border-accent-line hover:bg-accent-soft inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Plus className="size-3.5" />
+                                连接串 / 令牌
+                              </button>
+                            )}
+                            {!showLoginTotp && (
+                              <button
+                                type="button"
+                                onClick={() => setShowLoginTotp(true)}
+                                className="h-8 px-3 rounded-lg border border-dashed border-line-strong text-xs font-medium text-ink-2 hover:text-accent-ink hover:border-accent-line hover:bg-accent-soft inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Plus className="size-3.5" />
+                                两步验证
+                              </button>
+                            )}
+                            {!showGeneralAttZone && !attachments.some((a) => !a.field_key) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowGeneralAttZone(true);
+                                  setTimeout(() => generalAttFileRef.current?.click(), 0);
+                                }}
+                                title="用于数据库 CA 证书、双向 TLS 客户端证书、VPN .ovpn 或 kubeconfig（与 SSH 登录私钥区分）"
+                                className="h-8 px-3 rounded-lg border border-dashed border-line-strong text-xs font-medium text-ink-2 hover:text-accent-ink hover:border-accent-line hover:bg-accent-soft inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <Plus className="size-3.5" />
+                                TLS / 连接证书
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </>
                   )}
@@ -1266,7 +2023,7 @@ export function ItemModal({
                                     {keyFilename || "二进制密钥文件"}
                                   </div>
                                   <div className="text-xs text-ink-3">
-                                    二进制格式 · {formatBytes(keyByteSize)} · 底层 Base64 加密存储，支持导出原文件
+                                    二进制格式 · {formatFileSize(keyByteSize)} · 底层 Base64 加密存储，支持导出原文件
                                   </div>
                                 </div>
                               </div>
@@ -1291,7 +2048,7 @@ export function ItemModal({
                                   {keyFilename || "已保存多行私钥"}
                                 </div>
                                 <div className="text-xs text-ink-3">
-                                  {primary.split("\n").length} 行 · {formatBytes(keyByteSize || new TextEncoder().encode(primary).length)} · 已隐藏明文
+                                  {primary.split("\n").length} 行 · {formatFileSize(keyByteSize || new TextEncoder().encode(primary).length)} · 已隐藏明文
                                 </div>
                               </div>
                               <button
@@ -1321,7 +2078,7 @@ export function ItemModal({
                             <span className="truncate">
                               {keyFilename
                                 ? `文件名：${keyFilename}`
-                                : "完整保留换行符与原始字节，支持最大 256 KB"}
+                                : "完整保留换行符与原始字节，支持最大 10 MB"}
                             </span>
                             {keyFilename && !isBinaryKey && (
                               <input
@@ -1414,21 +2171,21 @@ export function ItemModal({
                     </>
                   )}
 
-                  {/* Other Secrets (KV) */}
+                  {/* Other Secrets (KV): refined 3-state cards (single-line / multiline / encrypted file) */}
                   {category === "kv" && (
                     <div>
-                      <div className="flex items-center gap-2 mb-1.5">
+                      <div className="flex items-center gap-2 mb-2">
                         <span className="text-sm font-medium text-ink">字段</span>
                         <span className="text-xs text-ink-3">
-                          · 可粘贴或导入 .env 文件
+                          · 支持单行、多行文本（如 Base64 / PEM）与加密文件（如 .p8 / .p12）
                         </span>
                         <button
                           type="button"
                           onClick={() => envFileRef.current?.click()}
-                          className="ml-auto inline-flex items-center gap-1 text-xs text-accent-ink hover:underline cursor-pointer"
+                          className="ml-auto inline-flex items-center gap-1 text-xs text-accent-ink hover:underline cursor-pointer shrink-0"
                         >
                           <Upload className="size-3.5" />
-                          导入 .env 文件
+                          导入 .env
                         </button>
                         <input
                           ref={envFileRef}
@@ -1441,90 +2198,408 @@ export function ItemModal({
                             if (f) handleEnvFileImport(f);
                           }}
                         />
+                        <input
+                          ref={kvFieldFileRef}
+                          type="file"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (f && kvFilePickRow !== null) {
+                              attachKvFieldFile(kvFilePickRow, f);
+                            }
+                            setKvFilePickRow(null);
+                          }}
+                        />
                       </div>
-                      <div className="rounded-xl bg-group p-2.5 flex flex-col gap-2">
-                        {customFields.map((f, idx) => (
-                          <div
-                            key={idx}
-                            className="grid grid-cols-[170px_1fr_auto_auto] gap-2 items-center"
-                          >
-                            <label className="field h-10 flex items-center px-3">
-                              <input
-                                value={f.key}
-                                onPaste={(e) => handleKvPaste(e, idx)}
-                                onChange={(e) =>
+                      <div className="rounded-xl bg-group/80 p-2.5 flex flex-col gap-2">
+                        {customFields.map((f, idx) => {
+                          const kind: CustomFieldKind =
+                            f.kind ?? (f.blob_id ? "file" : f.value.includes("\n") ? "multiline" : "text");
+                          const linkedAtt = f.blob_id
+                            ? attachments.find((a) => a.blob_id === f.blob_id)
+                            : undefined;
+                          const isMultilineRevealed =
+                            !isEdit || !f.is_secret || !f.value || Boolean(revealedKvRows[idx]);
+
+                          const setRowKind = (nextKind: CustomFieldKind) => {
+                            if (nextKind === "file") {
+                              setKvFilePickRow(idx);
+                              kvFieldFileRef.current?.click();
+                              return;
+                            }
+                            if (f.blob_id) {
+                              removeAttachmentById(f.blob_id);
+                            }
+                            setCustomFields((arr) =>
+                              arr.map((x, i) =>
+                                i === idx
+                                  ? {
+                                      ...x,
+                                      kind: nextKind,
+                                      blob_id: null,
+                                      value: nextKind === "text" ? x.value.replace(/\r?\n/g, " ") : x.value,
+                                    }
+                                  : x
+                              )
+                            );
+                          };
+
+                          const rowToolbar = (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRowKind(kind === "multiline" ? "text" : "multiline")
+                                }
+                                title={kind === "multiline" ? "切回单行文本" : "切换多行文本（支持换行）"}
+                                className={`size-7 rounded-lg grid place-items-center transition cursor-pointer ${
+                                  kind === "multiline"
+                                    ? "bg-accent-soft text-accent-ink"
+                                    : "text-ink-3 hover:text-ink hover:bg-hover"
+                                }`}
+                              >
+                                {kind === "multiline" ? (
+                                  <Type className="size-3.5" />
+                                ) : (
+                                  <AlignLeft className="size-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRowKind("file")}
+                                title={kind === "file" ? "替换加密文件" : "改为存入加密文件（.p8 / .p12 等）"}
+                                className={`size-7 rounded-lg grid place-items-center transition cursor-pointer ${
+                                  kind === "file"
+                                    ? "bg-accent-soft text-accent-ink"
+                                    : "text-ink-3 hover:text-ink hover:bg-hover"
+                                }`}
+                              >
+                                <Paperclip className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextSecret = !f.is_secret;
                                   setCustomFields((arr) =>
                                     arr.map((x, i) =>
-                                      i === idx ? { ...x, key: e.target.value } : x
+                                      i === idx ? { ...x, is_secret: nextSecret } : x
                                     )
-                                  )
+                                  );
+                                  if (nextSecret) {
+                                    setRevealedKvRows((prev) => ({ ...prev, [idx]: false }));
+                                  }
+                                }}
+                                title={
+                                  f.is_secret
+                                    ? "已开启保密（界面默认隐藏，点击切为明文展示）"
+                                    : "当前明文展示（点击开启保密隐藏）"
                                 }
-                                placeholder="名称"
-                                className="flex-1 min-w-0 bg-transparent outline-none font-mono text-sm text-ink placeholder:text-ink-3"
-                              />
-                            </label>
-                            <label className="field h-10 flex items-center px-3">
-                              <input
-                                type={f.is_secret ? "password" : "text"}
-                                value={f.value}
-                                onPaste={(e) => handleKvPaste(e, idx)}
-                                onChange={(e) =>
-                                  setCustomFields((arr) =>
-                                    arr.map((x, i) =>
-                                      i === idx ? { ...x, value: e.target.value } : x
+                                className={`size-7 rounded-lg grid place-items-center transition cursor-pointer ${
+                                  f.is_secret
+                                    ? "text-accent-ink bg-accent-soft/70 hover:bg-accent-soft"
+                                    : "text-ink-3 hover:text-ink hover:bg-hover"
+                                }`}
+                              >
+                                {f.is_secret ? (
+                                  <Lock className="size-3.5" />
+                                ) : (
+                                  <LockOpen className="size-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (f.blob_id) removeAttachmentById(f.blob_id);
+                                  setCustomFields((arr) => arr.filter((_, i) => i !== idx));
+                                }}
+                                aria-label="删除字段"
+                                title="删除字段"
+                                className="size-7 rounded-lg grid place-items-center text-ink-3 hover:text-bad hover:bg-hover transition cursor-pointer"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            </div>
+                          );
+
+                          if (kind === "text") {
+                            return (
+                              <div
+                                key={idx}
+                                className="rounded-xl bg-window border border-line/80 px-2.5 py-1.5 flex items-center gap-2 focus-within:border-accent-line transition"
+                              >
+                                <input
+                                  value={f.key}
+                                  onPaste={(e) => handleKvKeyPaste(e, idx)}
+                                  onChange={(e) =>
+                                    setCustomFields((arr) =>
+                                      arr.map((x, i) =>
+                                        i === idx ? { ...x, key: e.target.value } : x
+                                      )
                                     )
-                                  )
-                                }
-                                placeholder="值"
-                                className="flex-1 min-w-0 bg-transparent outline-none font-mono text-sm text-ink placeholder:text-ink-3"
-                              />
-                            </label>
-                            <label
-                              title="勾选后在界面中默认隐藏内容，复制后 30 秒自动清空剪贴板；不勾选则直接明文展示（落盘仍全部加密）"
-                              className="flex items-center gap-1.5 text-xs text-ink-2 px-1 cursor-pointer select-none"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={f.is_secret}
-                                onChange={(e) =>
-                                  setCustomFields((arr) =>
-                                    arr.map((x, i) =>
-                                      i === idx ? { ...x, is_secret: e.target.checked } : x
+                                  }
+                                  placeholder="字段名（如 KEY_ID）"
+                                  className="w-[156px] shrink-0 bg-transparent outline-none font-mono text-[13px] text-ink placeholder:text-ink-3 border-r border-line/70 pr-2"
+                                />
+                                <input
+                                  type={f.is_secret ? "password" : "text"}
+                                  value={f.value}
+                                  onPaste={(e) => handleKvValuePaste(e, idx)}
+                                  onChange={(e) =>
+                                    setCustomFields((arr) =>
+                                      arr.map((x, i) =>
+                                        i === idx ? { ...x, value: e.target.value } : x
+                                      )
                                     )
-                                  )
-                                }
-                                className="accent-[var(--c-accent)]"
-                              />
-                              保密
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCustomFields((arr) => arr.filter((_, i) => i !== idx))
-                              }
-                              aria-label="删除字段"
-                              className={PLAIN_ICON_BTN_CLS}
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCustomFields((arr) => [
-                              ...arr,
-                              { key: "", value: "", is_secret: true },
-                            ])
+                                  }
+                                  placeholder="值（粘贴多行内容自动展开）"
+                                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13px] text-ink placeholder:text-ink-3"
+                                />
+                                {rowToolbar}
+                              </div>
+                            );
                           }
-                          className="self-start h-8 px-2.5 rounded-lg text-sm text-accent-ink hover:bg-accent-soft flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Plus className="size-4" />
-                          添加字段
-                        </button>
+
+                          if (kind === "multiline") {
+                            const lineCnt = f.value ? f.value.split("\n").length : 0;
+                            const byteCnt = f.value
+                              ? new TextEncoder().encode(f.value).length
+                              : 0;
+                            const isMaskedInTextarea =
+                              f.is_secret && !revealedKvRows[idx];
+                            return (
+                              <div
+                                key={idx}
+                                className="rounded-xl bg-window border border-line/80 overflow-hidden focus-within:border-accent-line transition"
+                              >
+                                <div className="px-3 py-2 border-b border-line/60 flex items-center gap-2 bg-group/30">
+                                  <input
+                                    value={f.key}
+                                    onPaste={(e) => handleKvKeyPaste(e, idx)}
+                                    onChange={(e) =>
+                                      setCustomFields((arr) =>
+                                        arr.map((x, i) =>
+                                          i === idx ? { ...x, key: e.target.value } : x
+                                        )
+                                      )
+                                    }
+                                    placeholder="字段名（如 APPLE_CERT_BASE64）"
+                                    className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13px] font-medium text-ink placeholder:text-ink-3"
+                                  />
+                                  {byteCnt > 0 && (
+                                    <span className="text-[11px] text-ink-3 tabular shrink-0">
+                                      {lineCnt} 行 · {formatFileSize(byteCnt)}
+                                    </span>
+                                  )}
+                                  {f.is_secret && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setRevealedKvRows((prev) => ({
+                                          ...prev,
+                                          [idx]: !prev[idx],
+                                        }))
+                                      }
+                                      title={
+                                        revealedKvRows[idx]
+                                          ? "遮罩内容（保持保密标记）"
+                                          : "临时明文查看/校对（保持保密标记）"
+                                      }
+                                      className="size-7 rounded-lg grid place-items-center text-ink-3 hover:text-ink hover:bg-hover transition cursor-pointer shrink-0"
+                                    >
+                                      {revealedKvRows[idx] ? (
+                                        <EyeOff className="size-3.5" />
+                                      ) : (
+                                        <Eye className="size-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                  {rowToolbar}
+                                </div>
+                                <div className="p-2.5">
+                                  {!isMultilineRevealed ? (
+                                    <div className="flex items-center justify-between gap-3 rounded-lg bg-group/70 px-3 py-2">
+                                      <span className="text-xs text-ink-2">
+                                        已隐藏保密多行内容 · {lineCnt} 行 · {formatFileSize(byteCnt)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRevealedKvRows((prev) => ({ ...prev, [idx]: true }))
+                                        }
+                                        className="text-xs text-accent-ink hover:underline cursor-pointer"
+                                      >
+                                        展开查看 / 编辑
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <textarea
+                                      value={f.value}
+                                      onChange={(e) =>
+                                        setCustomFields((arr) =>
+                                          arr.map((x, i) =>
+                                            i === idx ? { ...x, value: e.target.value } : x
+                                          )
+                                        )
+                                      }
+                                      spellCheck={false}
+                                      rows={4}
+                                      style={
+                                        isMaskedInTextarea
+                                          ? ({ WebkitTextSecurity: "disc" } as React.CSSProperties)
+                                          : undefined
+                                      }
+                                      placeholder="粘贴多行 Base64、PEM、JSON 或配置内容，完整保留换行符"
+                                      className="w-full rounded-lg bg-group/50 border border-line/70 px-3 py-2 outline-none focus:border-accent-line font-mono text-xs leading-relaxed text-ink placeholder:text-ink-3 whitespace-pre overflow-x-auto resize-y"
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          // kind === "file"
+                          return (
+                            <div
+                              key={idx}
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const file = e.dataTransfer.files?.[0];
+                                if (file) attachKvFieldFile(idx, file);
+                              }}
+                              className="rounded-xl bg-window border border-line/80 overflow-hidden focus-within:border-accent-line transition"
+                            >
+                              <div className="px-3 py-2 border-b border-line/60 flex items-center gap-2 bg-group/30">
+                                <input
+                                  value={f.key}
+                                  onChange={(e) => {
+                                    const nextKey = e.target.value;
+                                    setCustomFields((arr) =>
+                                      arr.map((x, i) => (i === idx ? { ...x, key: nextKey } : x))
+                                    );
+                                    if (f.blob_id) {
+                                      setAttachments((prev) =>
+                                        prev.map((a) =>
+                                          a.blob_id === f.blob_id ? { ...a, field_key: nextKey } : a
+                                        )
+                                      );
+                                    }
+                                  }}
+                                  placeholder="字段名（如 AUTH_KEY_P8）"
+                                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13px] font-medium text-ink placeholder:text-ink-3"
+                                />
+                                <span className="px-1.5 py-0.5 rounded bg-group text-[11px] text-ink-3 shrink-0">
+                                  加密文件
+                                </span>
+                                {rowToolbar}
+                              </div>
+                              <div className="p-2.5">
+                                {linkedAtt ? (
+                                  <div className="rounded-lg bg-group/60 border border-line/70 px-3 py-2 flex items-center gap-3">
+                                    <span className="size-8 rounded-lg bg-window border border-line grid place-items-center text-ink-2 shrink-0">
+                                      <FileKey2 className="size-4" />
+                                    </span>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="text-xs font-medium font-mono text-ink truncate">
+                                        {linkedAtt.filename}
+                                      </div>
+                                      <div className="text-[11px] text-ink-3 mt-0.5">
+                                        {fileBadgeLabel(linkedAtt.filename, linkedAtt.is_binary)} ·{" "}
+                                        {formatFileSize(linkedAtt.size)} · 加密保存在 Siphon（原文件可删除）
+                                      </div>
+                                    </div>
+                                    {aiAccess !== "off" && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAttachments((prev) =>
+                                            prev.map((a) =>
+                                              a.blob_id === linkedAtt.blob_id
+                                                ? { ...a, ai_accessible: !a.ai_accessible }
+                                                : a
+                                            )
+                                          )
+                                        }
+                                        title={
+                                          linkedAtt.ai_accessible
+                                            ? "允许 AI 通过临时文件/Base64 引用此文件（点击关闭）"
+                                            : "仅自己可见，禁止 AI 访问此文件（点击开启）"
+                                        }
+                                        className={`h-6 px-2 rounded-md text-[11px] border transition cursor-pointer shrink-0 ${
+                                          linkedAtt.ai_accessible
+                                            ? "border-accent-line bg-accent-soft text-accent-ink"
+                                            : "border-line bg-window text-ink-3 hover:text-ink"
+                                        }`}
+                                      >
+                                        {linkedAtt.ai_accessible ? "AI 可引用" : "仅自己可见"}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setKvFilePickRow(idx);
+                                        kvFieldFileRef.current?.click();
+                                      }}
+                                      className="text-xs text-accent-ink hover:underline shrink-0 cursor-pointer"
+                                    >
+                                      替换
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setKvFilePickRow(idx);
+                                      kvFieldFileRef.current?.click();
+                                    }}
+                                    className="w-full rounded-lg border border-dashed border-line-strong bg-group/40 hover:bg-group/80 px-3 py-3 text-xs text-ink-2 flex items-center justify-center gap-2 transition cursor-pointer"
+                                  >
+                                    <Upload className="size-3.5 text-ink-3" />
+                                    点击选择或拖入文件（.p8 / .p12 / .pem / .json，最大 10 MB）
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCustomFields((arr) => [
+                                ...arr,
+                                { key: "", value: "", is_secret: true, kind: "text" },
+                              ])
+                            }
+                            className="h-8 px-2.5 rounded-lg text-xs font-medium text-accent-ink hover:bg-accent-soft inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="size-3.5" />
+                            添加文本字段
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextIdx = customFields.length;
+                              setCustomFields((arr) => [
+                                ...arr,
+                                { key: "", value: "", is_secret: true, kind: "file", blob_id: null },
+                              ]);
+                              setKvFilePickRow(nextIdx);
+                              setTimeout(() => kvFieldFileRef.current?.click(), 0);
+                            }}
+                            className="h-8 px-2.5 rounded-lg text-xs font-medium text-ink-2 hover:text-ink hover:bg-hover inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Paperclip className="size-3.5" />
+                            添加加密文件字段
+                          </button>
+                        </div>
                       </div>
                       <div className="text-xs text-ink-3 mt-1.5">
-                        所有字段均加密保存；勾选「保密」表示在界面中默认隐藏并在复制 30 秒后自动清空剪贴板。
+                        所有字段与文件均 AES-256 加密保存在本地；文件字段支持 AI 用{" "}
+                        <span className="font-mono">{"{{引用名.字段.file}}"}</span> 或{" "}
+                        <span className="font-mono">{"{{引用名.字段.base64}}"}</span> 零明文引用。
                       </div>
                     </div>
                   )}
@@ -1662,15 +2737,18 @@ export function ItemModal({
                     )}
                     更多选项
                     <span className="font-normal text-ink-3">
-                      {category === "totp" || (category === "login" && showLoginTotp)
+                      {category === "totp" || ((category === "login" || category === "infra") && showLoginTotp)
                         ? "· 验证码高级设置、更换提醒、备注"
-                        : "· 更换提醒、自定义字段、备注"}
+                        : category === "infra"
+                          ? "· 跳板机、MAC 地址、更换提醒、备注"
+                          : "· 更换提醒、自定义字段、备注"}
                     </span>
                   </button>
 
                   {advOpen && (
                     <div className="mt-4 flex flex-col gap-5 pl-5">
-                      {(category === "totp" || (category === "login" && showLoginTotp)) && (
+                      {(category === "totp" ||
+                        ((category === "login" || category === "infra") && showLoginTotp)) && (
                         <div className="flex flex-col gap-3 rounded-xl bg-group p-3.5">
                           <div>
                             <div className="text-sm font-medium text-ink">
@@ -1746,18 +2824,35 @@ export function ItemModal({
                       )}
 
                       {category === "infra" && (
-                        <div className="grid grid-cols-2 gap-4">
+                        <>
                           <div>
-                            <div className="text-sm font-medium text-ink mb-1.5">
-                              MAC 地址
+                            <div className="flex items-baseline gap-2 mb-1.5">
+                              <span className="text-sm font-medium text-ink">
+                                跳板机 / ProxyJump
+                              </span>
+                              <span className="text-xs text-ink-3">可选 · 用于内网 SSH 跳板</span>
                             </div>
                             <label className="field h-10 flex items-center px-3">
                               <input
-                                value={macAddress}
-                                onChange={(e) => setMacAddress(e.target.value)}
-                                placeholder="AA:BB:CC:DD:EE:FF"
+                                value={jumpHost}
+                                onChange={(e) => setJumpHost(e.target.value)}
+                                placeholder="例如：jump@bastion.example.com:2222"
                                 className="flex-1 min-w-0 bg-transparent outline-none font-mono text-sm text-ink placeholder:text-ink-3"
                               />
+                            </label>
+                          </div>
+                          <div className="grid grid-cols-2 gap-4">
+                            <div>
+                              <div className="text-sm font-medium text-ink mb-1.5">
+                                MAC 地址
+                              </div>
+                              <label className="field h-10 flex items-center px-3">
+                                <input
+                                  value={macAddress}
+                                  onChange={(e) => setMacAddress(e.target.value)}
+                                  placeholder="AA:BB:CC:DD:EE:FF"
+                                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-sm text-ink placeholder:text-ink-3"
+                                />
                             </label>
                           </div>
                           <div>
@@ -1774,6 +2869,7 @@ export function ItemModal({
                             </label>
                           </div>
                         </div>
+                        </>
                       )}
 
                       <div>

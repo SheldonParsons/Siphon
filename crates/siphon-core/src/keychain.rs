@@ -1,7 +1,11 @@
 use crate::crypto::KeyBytes;
 use crate::error::{Error, Result};
 
-const SERVICE: &str = "com.siphon.vault";
+const SERVICE: &str = if cfg!(debug_assertions) {
+    "com.siphon.vault.dev"
+} else {
+    "com.siphon.vault"
+};
 const ACCOUNT: &str = "master-dek";
 
 fn disabled() -> bool {

@@ -11,6 +11,8 @@ pub const APPROVAL_LABEL: &str = "approval";
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 const APPROVAL_WIDTH: f64 = 500.0;
 const APPROVAL_HEIGHT: f64 = 336.0;
+const AI_WRITE_WIDTH: f64 = 520.0;
+const AI_WRITE_HEIGHT: f64 = 412.0;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
@@ -93,9 +95,10 @@ impl ApprovalCoordinator {
 
         let app_for_ui = app.clone();
         let coord = self.clone();
+        let is_ai_write = req.kind == "ai_write";
         let _ = app.run_on_main_thread(move || {
             set_tray_state(&app_for_ui, TrayVisualState::Pending);
-            open_approval_window(&app_for_ui, coord);
+            open_approval_window(&app_for_ui, coord, is_ai_write);
         });
 
         let decision = rx.recv_timeout(APPROVAL_TIMEOUT).unwrap_or(ApprovalDecision::Deny);
@@ -109,10 +112,16 @@ impl ApprovalCoordinator {
     }
 }
 
-fn open_approval_window(app: &AppHandle, coord: ApprovalCoordinator) {
+fn open_approval_window(app: &AppHandle, coord: ApprovalCoordinator, is_ai_write: bool) {
     if let Some(win) = app.get_webview_window(APPROVAL_LABEL) {
         let _ = win.destroy();
     }
+
+    let (win_w, win_h) = if is_ai_write {
+        (AI_WRITE_WIDTH, AI_WRITE_HEIGHT)
+    } else {
+        (APPROVAL_WIDTH, APPROVAL_HEIGHT)
+    };
 
     let main_focused = app
         .get_webview_window(MAIN_LABEL)
@@ -133,7 +142,7 @@ fn open_approval_window(app: &AppHandle, coord: ApprovalCoordinator) {
         WebviewUrl::App("index.html?mode=approval".into()),
     )
     .title("Siphon 权限确认")
-    .inner_size(APPROVAL_WIDTH, APPROVAL_HEIGHT)
+    .inner_size(win_w, win_h)
     .resizable(false)
     .visible(false)
     .always_on_top(true)
@@ -161,7 +170,7 @@ fn open_approval_window(app: &AppHandle, coord: ApprovalCoordinator) {
         let origin_y = mon.position().y as f64 / scale;
         let logical_w = mon.size().width as f64 / scale;
         let logical_h = mon.size().height as f64 / scale;
-        let x = origin_x + ((logical_w - APPROVAL_WIDTH) / 2.0).max(16.0);
+        let x = origin_x + ((logical_w - win_w) / 2.0).max(16.0);
         let y = origin_y + (logical_h * 0.14).clamp(64.0, 140.0);
         builder = builder.position(x, y);
     } else {

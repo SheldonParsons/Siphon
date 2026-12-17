@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const MAX_KEY_CERT_BYTES: usize = 256 * 1024;
+pub const MAX_KEY_CERT_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_ITEM_ATTACHMENTS_BYTES: usize = 30 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,12 +124,58 @@ pub struct TotpConfig {
 fn default_totp_digits() -> u32 { 6 }
 fn default_totp_period() -> u64 { 30 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomFieldKind {
+    #[default]
+    Text,
+    Multiline,
+    File,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct CustomField {
     pub key: String,
+    #[serde(default)]
     pub value: String,
     #[serde(default = "default_true")]
     pub is_secret: bool,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub kind: CustomFieldKind,
+    /// References an encrypted entry in `vault_blobs` when `kind == CustomFieldKind::File`.
+    #[serde(default)]
+    pub blob_id: Option<String>,
+}
+
+/// Non-secret descriptor for an encrypted file stored lazily in `vault_blobs`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentMeta {
+    pub blob_id: String,
+    pub filename: String,
+    pub size: usize,
+    pub sha256: String,
+    #[serde(default)]
+    pub is_binary: bool,
+    /// Linked `kv` custom field key (e.g. `AUTH_KEY_P8`), or `None` for general item attachments.
+    #[serde(default)]
+    pub field_key: Option<String>,
+    /// Safe ASCII alias for AI placeholder references (`{{handle.<alias>.file}}`).
+    #[serde(default)]
+    pub alias: Option<String>,
+    /// Whether AI agents may inject this attachment when the item itself is AI-visible.
+    #[serde(default = "default_true")]
+    pub ai_accessible: bool,
+}
+
+/// Transient upload payload passed to `upsert_item` for new or replaced encrypted files.
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct BlobUpload {
+    pub blob_id: String,
+    pub filename: String,
+    pub data_base64: String,
+    #[serde(default)]
+    pub is_binary: bool,
 }
 
 fn default_true() -> bool { true }
@@ -182,6 +230,21 @@ pub struct ItemMeta {
     pub key_bytes: Option<usize>,
     #[serde(default)]
     pub key_lines: Option<usize>,
+    /// Server/device protocol hint (e.g. `ssh`, `mysql`, `postgres`, `redis`, `rdp`, `other`).
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// Optional Bastion / ProxyJump address for `infra` items (e.g. `jump@bastion.corp.com:2222`).
+    #[serde(default)]
+    pub jump_host: Option<String>,
+    #[serde(default)]
+    pub has_ssh_key: bool,
+    #[serde(default)]
+    pub ssh_key_filename: Option<String>,
+    #[serde(default)]
+    pub has_auth_token: bool,
+    /// Metadata for encrypted files stored lazily in `vault_blobs` (both KV file fields & general attachments).
+    #[serde(default)]
+    pub attachments: Vec<AttachmentMeta>,
 }
 
 /// Secret payload (encrypted separately, decrypted strictly on-demand & zeroized after use).
@@ -193,6 +256,15 @@ pub struct ItemSecret {
     pub totp: Option<TotpConfig>,
     #[serde(default)]
     pub custom_fields: Vec<CustomField>,
+    /// Dedicated SSH private key for `infra` items (coexists with password in `primary`).
+    #[serde(default)]
+    pub ssh_key: Option<String>,
+    /// Optional passphrase for `ssh_key`.
+    #[serde(default)]
+    pub ssh_passphrase: Option<String>,
+    /// Dedicated connection URI / access token for `infra` items (coexists with password & `ssh_key`).
+    #[serde(default)]
+    pub auth_token: Option<String>,
 }
 
 /// Summary record safe to hold in RAM while unlocked (never contains secret values).
@@ -230,6 +302,9 @@ pub struct ItemInput {
     pub meta: ItemMeta,
     #[serde(default)]
     pub secret: ItemSecret,
+    /// New or replaced encrypted file payloads to write into `vault_blobs`.
+    #[serde(default)]
+    pub blob_uploads: Vec<BlobUpload>,
 }
 
 /// Safe metadata-only projection exposed to AI agents (`siphon list` & MCP `list_credentials`).
@@ -252,6 +327,8 @@ pub struct AiCredentialView {
     pub url_host: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_names: Vec<String>,
     pub ai_description: Option<String>,
 }
 
@@ -270,8 +347,23 @@ impl ItemRecord {
         if self.meta.url.is_some() { fields.push("url".into()); }
         if self.meta.host.is_some() { fields.push("host".into()); }
         if self.meta.port.is_some() { fields.push("port".into()); }
+        if self.meta.jump_host.as_deref().is_some_and(|s| !s.is_empty()) {
+            fields.push("jump_host".into());
+        }
         if self.meta.mac_address.is_some() { fields.push("mac_address".into()); }
         if self.meta.has_totp || self.category == Category::Totp { fields.push("totp".into()); }
+        if self.category == Category::Infra {
+            if self.meta.has_ssh_key {
+                fields.push("ssh_key".into());
+                fields.push("file".into());
+                if self.meta.public_key.as_deref().is_some_and(|s| !s.is_empty()) {
+                    fields.push("public_key".into());
+                }
+            }
+            if self.meta.has_auth_token {
+                fields.push("token".into());
+            }
+        }
         if self.category == Category::KeyCert {
             fields.push("file".into());
             fields.push("base64".into());
@@ -280,14 +372,43 @@ impl ItemRecord {
             }
         }
         for k in &self.meta.custom_keys {
-            if !fields.contains(k) {
+            let linked_att = self
+                .meta
+                .attachments
+                .iter()
+                .find(|a| a.field_key.as_deref().is_some_and(|fk| fk.eq_ignore_ascii_case(k)));
+            if let Some(att) = linked_att {
+                if att.ai_accessible {
+                    let f_ref = format!("{k}.file");
+                    let b_ref = format!("{k}.base64");
+                    if !fields.contains(&f_ref) { fields.push(f_ref); }
+                    if !fields.contains(&b_ref) { fields.push(b_ref); }
+                }
+            } else if !fields.contains(k) {
                 fields.push(k.clone());
+            }
+        }
+        for att in &self.meta.attachments {
+            if att.field_key.is_none() && att.ai_accessible {
+                if let Some(ref alias) = att.alias {
+                    let f_ref = format!("{alias}.file");
+                    let b_ref = format!("{alias}.base64");
+                    if !fields.contains(&f_ref) { fields.push(f_ref); }
+                    if !fields.contains(&b_ref) { fields.push(b_ref); }
+                }
             }
         }
         let expired = self.expires_at.is_some_and(|exp| exp <= now);
         let url_host = self.meta.url.as_deref().and_then(|u| {
             crate::policy::extract_domains(&[u.to_string()], &[]).into_iter().next()
         });
+        let attachment_names: Vec<String> = self
+            .meta
+            .attachments
+            .iter()
+            .filter(|a| a.ai_accessible)
+            .map(|a| a.filename.clone())
+            .collect();
         Some(AiCredentialView {
             handle: handle.to_string(),
             placeholder: format!("{{{{{handle}}}}}"),
@@ -303,6 +424,7 @@ impl ItemRecord {
             provider: self.meta.provider.clone(),
             url_host,
             tags: self.meta.tags.clone(),
+            attachment_names,
             ai_description: self.meta.ai_description.clone(),
         })
     }
@@ -327,6 +449,11 @@ pub struct VaultConfig {
     /// proxies are still blocked or escalated.
     #[serde(default = "default_true")]
     pub trust_loopback_proxy: bool,
+    /// Allow AI agents (MCP/CLI) to request creating or updating credentials (default: true).
+    /// Requests always require explicit risk-warning approval (single-shot or 15-min batch grace);
+    /// turning this off switches AI access to strict read-only without popups.
+    #[serde(default = "default_true")]
+    pub allow_ai_write: bool,
 }
 
 impl Default for VaultConfig {
@@ -334,12 +461,174 @@ impl Default for VaultConfig {
         Self {
             idle_lock_seconds: 0, // Never auto-lock by default
             clipboard_clear_seconds: 0, // Never auto-clear by default
-            shortcut: "CmdOrCtrl+Shift+K".into(),
+            shortcut: if cfg!(debug_assertions) {
+                "CmdOrCtrl+Shift+Alt+K".into()
+            } else {
+                "CmdOrCtrl+Shift+K".into()
+            },
             keychain_enabled: true,
             guard_high_risk_commands: false,
             trust_loopback_proxy: true,
+            allow_ai_write: true,
         }
     }
+}
+
+/// Custom field payload for AI-initiated create/update requests.
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct AiWriteFieldInput {
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    /// Optional local file path read directly by Siphon daemon into `vault_blobs` (zero plaintext to AI).
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub is_secret: bool,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub kind: Option<CustomFieldKind>,
+    #[serde(default = "default_true")]
+    pub ai_accessible: bool,
+}
+
+/// Request payload for `create_credential` via MCP/CLI.
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct AiCreateCredentialReq {
+    pub title: String,
+    #[zeroize(skip)]
+    pub category: Category,
+    #[serde(default)]
+    pub primary: Option<String>,
+    /// Local file path for `key_cert` primary file (read directly by daemon).
+    #[serde(default)]
+    pub primary_source_path: Option<String>,
+    /// Generate a random secret locally in Rust (`password`, `hex32`, `base64_32`).
+    #[serde(default)]
+    pub generate_secret: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub jump_host: Option<String>,
+    #[serde(default)]
+    pub ssh_key: Option<String>,
+    #[serde(default)]
+    pub ssh_key_source_path: Option<String>,
+    #[serde(default)]
+    pub ssh_passphrase: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    #[serde(default)]
+    pub public_key: Option<String>,
+    /// Base32 TOTP secret or `otpauth://totp/...` URI.
+    #[serde(default)]
+    pub totp_secret: Option<String>,
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub ai_description: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<AiWriteFieldInput>,
+    /// Optional local `.env` file path read directly by daemon into KV fields.
+    #[serde(default)]
+    pub env_file_path: Option<String>,
+    /// Optional local TLS/config certificate paths for `infra` items.
+    #[serde(default)]
+    pub attachment_paths: Vec<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub ai_policy: Option<AiPolicy>,
+}
+
+/// Request payload for `update_credential` via MCP/CLI (existing AI-visible items only).
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct AiUpdateCredentialReq {
+    pub handle: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub primary: Option<String>,
+    #[serde(default)]
+    pub primary_source_path: Option<String>,
+    #[serde(default)]
+    pub generate_secret: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub jump_host: Option<String>,
+    #[serde(default)]
+    pub ssh_key: Option<String>,
+    #[serde(default)]
+    pub ssh_key_source_path: Option<String>,
+    #[serde(default)]
+    pub ssh_passphrase: Option<String>,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    #[serde(default)]
+    pub public_key: Option<String>,
+    #[serde(default)]
+    pub totp_secret: Option<String>,
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
+    #[serde(default)]
+    pub ai_description: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Append domain(s) to existing `allowed_domains` (always forces individual confirmation).
+    #[serde(default)]
+    pub add_domains: Vec<String>,
+    /// Replace `allowed_domains` (forces individual confirmation if any new domain is added).
+    #[serde(default)]
+    pub set_domains: Option<Vec<String>>,
+    #[serde(default)]
+    pub upsert_fields: Vec<AiWriteFieldInput>,
+    #[serde(default)]
+    pub remove_fields: Vec<String>,
+    #[serde(default)]
+    pub env_file_path: Option<String>,
+    #[serde(default)]
+    pub add_attachment_paths: Vec<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub ai_policy: Option<AiPolicy>,
+}
+
+/// Non-secret metadata returned after an approved AI create/update operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiWriteResult {
+    pub action: String,
+    pub handle: String,
+    pub placeholder: String,
+    pub title: String,
+    pub category: Category,
+    pub ai_policy: AiPolicy,
+    pub available_fields: Vec<String>,
+    pub allowed_domains: Vec<String>,
+    pub ai_description: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

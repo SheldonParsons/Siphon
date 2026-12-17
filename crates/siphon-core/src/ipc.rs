@@ -3,7 +3,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::model::AiCredentialView;
+use crate::model::{
+    AiCreateCredentialReq, AiCredentialView, AiUpdateCredentialReq, AiWriteResult,
+};
 
 const MAX_FRAME_LEN: usize = 2 * 1024 * 1024; // 2 MiB
 
@@ -27,6 +29,14 @@ pub enum IpcRequest {
         #[serde(default)]
         cwd: Option<String>,
     },
+    CreateCredential {
+        source: String,
+        req: AiCreateCredentialReq,
+    },
+    UpdateCredential {
+        source: String,
+        req: AiUpdateCredentialReq,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +52,9 @@ pub enum IpcResponse {
     Ok,
     Credentials {
         items: Vec<AiCredentialView>,
+    },
+    CredentialWritten {
+        result: AiWriteResult,
     },
     StdoutChunk {
         data: Vec<u8>,
@@ -81,28 +94,34 @@ pub fn default_data_dir() -> PathBuf {
             return PathBuf::from(custom);
         }
     }
+    let dir_name = if cfg!(debug_assertions) {
+        "Siphon-Dev"
+    } else {
+        "Siphon"
+    };
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/Siphon");
+            return PathBuf::from(home).join("Library/Application Support").join(dir_name);
         }
     }
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("Siphon");
+            return PathBuf::from(appdata).join(dir_name);
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let linux_dir = if cfg!(debug_assertions) { "siphon-dev" } else { "siphon" };
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join("siphon");
+            return PathBuf::from(xdg).join(linux_dir);
         }
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".local/share/siphon");
+            return PathBuf::from(home).join(".local/share").join(linux_dir);
         }
     }
-    PathBuf::from(".siphon")
+    PathBuf::from(if cfg!(debug_assertions) { ".siphon-dev" } else { ".siphon" })
 }
 
 pub fn default_vault_path() -> PathBuf {
@@ -117,7 +136,11 @@ pub fn default_endpoint() -> PathBuf {
     #[cfg(windows)]
     {
         let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
-        PathBuf::from(format!(r"\\.\pipe\siphon-{user}"))
+        if cfg!(debug_assertions) {
+            PathBuf::from(format!(r"\\.\pipe\siphon-dev-{user}"))
+        } else {
+            PathBuf::from(format!(r"\\.\pipe\siphon-{user}"))
+        }
     }
 }
 

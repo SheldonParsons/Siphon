@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-use siphon_core::model::{AiPolicy, AuditEntry, Category, ItemDetail, ItemInput, ItemRecord, TotpCode, TotpConfig, VaultConfig};
+use siphon_core::model::{
+    AiPolicy, AuditEntry, Category, CustomFieldKind, ItemDetail, ItemInput, ItemRecord, TotpCode,
+    TotpConfig, VaultConfig,
+};
 use siphon_core::redact::base64_encode;
 use siphon_core::totp::parse_otpauth_uri;
 use siphon_core::vault::{
@@ -45,6 +48,10 @@ pub struct MaskedCustomField {
     /// Plain value when `!is_secret`; masked preview when `is_secret`.
     pub display_value: String,
     pub is_secret: bool,
+    pub kind: CustomFieldKind,
+    pub blob_id: Option<String>,
+    pub line_count: Option<usize>,
+    pub byte_size: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +59,11 @@ pub struct ItemMaskedDetail {
     pub record: ItemRecord,
     pub has_primary: bool,
     pub primary_masked: Option<String>,
+    pub has_ssh_key: bool,
+    pub ssh_key_masked: Option<String>,
+    pub has_ssh_passphrase: bool,
+    pub has_auth_token: bool,
+    pub auth_token_masked: Option<String>,
     pub custom_fields: Vec<MaskedCustomField>,
 }
 
@@ -68,6 +80,9 @@ fn mask_secret_preview(v: &str) -> String {
 #[derive(Serialize)]
 pub struct IntegrationSnippets {
     pub siphon_bin_path: String,
+    pub cli_installed: bool,
+    pub cli_installed_path: Option<String>,
+    pub cli_in_path: bool,
     pub agent_prompt: String,
     pub claude_code_mcp: String,
     pub cursor_mcp: String,
@@ -251,24 +266,101 @@ pub fn get_item_masked(
             }
         });
     let has_primary = primary_masked.is_some();
+    let ssh_key_masked = detail
+        .secret
+        .ssh_key
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| {
+            let lines = s.lines().count().max(1);
+            let bytes = s.len();
+            let size_str = if bytes >= 1024 {
+                format!("{:.1} KB", bytes as f64 / 1024.0)
+            } else {
+                format!("{bytes} B")
+            };
+            format!("{lines} 行 · {size_str}")
+        });
+    let has_ssh_key = ssh_key_masked.is_some();
+    let has_ssh_passphrase = detail
+        .secret
+        .ssh_passphrase
+        .as_deref()
+        .is_some_and(|s| !s.is_empty());
+    let auth_token_masked = detail
+        .secret
+        .auth_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(mask_secret_preview);
+    let has_auth_token = auth_token_masked.is_some();
     let custom_fields = detail
         .secret
         .custom_fields
         .iter()
-        .map(|f| MaskedCustomField {
-            key: f.key.clone(),
-            display_value: if f.is_secret {
-                mask_secret_preview(&f.value)
+        .map(|f| {
+            let is_multiline = f.kind == CustomFieldKind::Multiline || f.value.contains('\n');
+            let effective_kind = if f.kind == CustomFieldKind::File {
+                CustomFieldKind::File
+            } else if is_multiline {
+                CustomFieldKind::Multiline
             } else {
-                f.value.clone()
-            },
-            is_secret: f.is_secret,
+                CustomFieldKind::Text
+            };
+            let line_count = if effective_kind == CustomFieldKind::Multiline {
+                Some(f.value.lines().count().max(1))
+            } else {
+                None
+            };
+            let byte_size = if effective_kind == CustomFieldKind::Multiline {
+                Some(f.value.len())
+            } else {
+                None
+            };
+            let display_value = match effective_kind {
+                CustomFieldKind::File => String::new(),
+                CustomFieldKind::Multiline => {
+                    if f.is_secret {
+                        let lc = line_count.unwrap_or(1);
+                        let bs = byte_size.unwrap_or(0);
+                        let sz = if bs >= 1024 {
+                            format!("{:.1} KB", bs as f64 / 1024.0)
+                        } else {
+                            format!("{bs} B")
+                        };
+                        format!("{lc} 行 · {sz}")
+                    } else {
+                        f.value.clone()
+                    }
+                }
+                CustomFieldKind::Text => {
+                    if f.is_secret {
+                        mask_secret_preview(&f.value)
+                    } else {
+                        f.value.clone()
+                    }
+                }
+            };
+            MaskedCustomField {
+                key: f.key.clone(),
+                display_value,
+                is_secret: f.is_secret,
+                kind: effective_kind,
+                blob_id: f.blob_id.clone(),
+                line_count,
+                byte_size,
+            }
         })
         .collect();
     Ok(ItemMaskedDetail {
         record: detail.record,
         has_primary,
         primary_masked,
+        has_ssh_key,
+        ssh_key_masked,
+        has_ssh_passphrase,
+        has_auth_token,
+        auth_token_masked,
         custom_fields,
     })
 }
@@ -286,6 +378,19 @@ pub fn reveal_item_field(
     let detail = svc.get_detail(&id).map_err(|e| e.to_string())?;
     let val = if field_key == "primary" {
         detail.secret.primary.clone().unwrap_or_default()
+    } else if field_key == "ssh_key" {
+        detail.secret.ssh_key.clone().unwrap_or_default()
+    } else if field_key == "ssh_passphrase" {
+        detail.secret.ssh_passphrase.clone().unwrap_or_default()
+    } else if field_key == "auth_token" {
+        detail.secret.auth_token.clone().unwrap_or_default()
+    } else if let Some(blob_id) = field_key.strip_prefix("blob:") {
+        let (att, raw) = svc.get_blob_bytes(&id, blob_id).map_err(|e| e.to_string())?;
+        if att.is_binary || raw.len() > 512 * 1024 {
+            return Err("该文件为二进制或体积较大，请直接导出或复制 Base64".to_string());
+        }
+        String::from_utf8(raw.to_vec())
+            .map_err(|_| "该文件包含非 UTF-8 二进制内容，请直接导出或复制 Base64".to_string())?
     } else if let Some(idx_s) = field_key.strip_prefix("cf:") {
         let idx: usize = idx_s.parse().map_err(|_| "invalid field index".to_string())?;
         detail
@@ -316,6 +421,23 @@ pub fn copy_item_field(
     let detail = svc.get_detail(&id).map_err(|e| e.to_string())?;
     let (val, is_secret): (String, bool) = if field_key == "primary" {
         (detail.secret.primary.clone().unwrap_or_default(), true)
+    } else if field_key == "ssh_key" {
+        (detail.secret.ssh_key.clone().unwrap_or_default(), true)
+    } else if field_key == "ssh_passphrase" {
+        (detail.secret.ssh_passphrase.clone().unwrap_or_default(), true)
+    } else if field_key == "auth_token" {
+        (detail.secret.auth_token.clone().unwrap_or_default(), true)
+    } else if let Some(blob_id) = field_key.strip_prefix("blob_b64:") {
+        let (_att, raw) = svc.get_blob_bytes(&id, blob_id).map_err(|e| e.to_string())?;
+        (base64_encode(&raw, false, true), true)
+    } else if let Some(blob_id) = field_key.strip_prefix("blob_text:") {
+        let (att, raw) = svc.get_blob_bytes(&id, blob_id).map_err(|e| e.to_string())?;
+        if att.is_binary {
+            return Err("二进制文件不支持按文本复制，请使用复制 Base64 或导出".to_string());
+        }
+        let txt = String::from_utf8(raw.to_vec())
+            .map_err(|_| "文件不是有效的 UTF-8 文本，请使用复制 Base64 或导出".to_string())?;
+        (txt, true)
     } else if field_key == "primary_base64" {
         let p = detail.secret.primary.as_deref().unwrap_or("");
         if detail.record.meta.is_binary {
@@ -333,15 +455,16 @@ pub fn copy_item_field(
         let mut lines = Vec::new();
         let mut any_sec = false;
         for f in &detail.secret.custom_fields {
-            if f.key.trim().is_empty() {
+            if f.key.trim().is_empty() || f.kind == CustomFieldKind::File {
                 continue;
             }
             if f.is_secret {
                 any_sec = true;
             }
+            let escaped = f.value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
             let needs_quote = f.value.chars().any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '$'));
             let rendered = if needs_quote {
-                format!("\"{}\"", f.value.replace('\\', "\\\\").replace('"', "\\\""))
+                format!("\"{escaped}\"")
             } else {
                 f.value.clone()
             };
@@ -383,29 +506,54 @@ pub fn export_key_file(
     require_main_window_label(window.label())?;
     let mut svc = lock_vault_state(&state)?;
     let detail = svc.get_detail(&id).map_err(|e| e.to_string())?;
-    let raw = extract_key_raw_bytes(&detail.record, &detail.secret).map_err(|e| e.to_string())?;
+    let (raw, base_name) = if detail.record.category == Category::Infra
+        && detail.secret.ssh_key.as_deref().is_some_and(|s| !s.is_empty())
+    {
+        let sk = detail.secret.ssh_key.as_deref().unwrap_or("");
+        let fname = detail
+            .record
+            .meta
+            .ssh_key_filename
+            .as_deref()
+            .and_then(sanitize_key_filename)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}.pem",
+                    detail
+                        .record
+                        .meta
+                        .handle
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("siphon_ssh_key")
+                )
+            });
+        (zeroize::Zeroizing::new(sk.as_bytes().to_vec()), fname)
+    } else {
+        let raw = extract_key_raw_bytes(&detail.record, &detail.secret).map_err(|e| e.to_string())?;
+        let default_ext = if detail.record.meta.is_binary { "bin" } else { "pem" };
+        let fallback_name = format!(
+            "{}.{default_ext}",
+            detail
+                .record
+                .meta
+                .handle
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("siphon_key")
+        );
+        let base_name = detail
+            .record
+            .meta
+            .key_filename
+            .as_deref()
+            .and_then(sanitize_key_filename)
+            .unwrap_or(fallback_name);
+        (raw, base_name)
+    };
 
     let downloads_dir = detect_downloads_dir()?;
     std::fs::create_dir_all(&downloads_dir).map_err(|e| e.to_string())?;
-
-    let default_ext = if detail.record.meta.is_binary { "bin" } else { "pem" };
-    let fallback_name = format!(
-        "{}.{default_ext}",
-        detail
-            .record
-            .meta
-            .handle
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("siphon_key")
-    );
-    let base_name = detail
-        .record
-        .meta
-        .key_filename
-        .as_deref()
-        .and_then(sanitize_key_filename)
-        .unwrap_or(fallback_name);
 
     let dest = unique_export_path(&downloads_dir, &base_name);
     let mut opts = std::fs::OpenOptions::new();
@@ -422,6 +570,45 @@ pub fn export_key_file(
     svc.log_ui_audit(
         "ui:export_key_file",
         &detail.record.meta.title,
+        detail.record.meta.handle.as_deref(),
+    );
+    Ok(dest.display().to_string())
+}
+
+/// P0: Lazily decrypt and export an encrypted attachment blob from `vault_blobs` to Downloads
+/// (`0600` on Unix, zero plaintext sent to WebView JS heap, audited).
+#[tauri::command]
+pub fn export_attachment_file(
+    window: WebviewWindow,
+    state: State<'_, SharedVault>,
+    id: String,
+    blob_id: String,
+) -> Result<String, String> {
+    use std::io::Write;
+    require_main_window_label(window.label())?;
+    let mut svc = lock_vault_state(&state)?;
+    let detail = svc.get_detail(&id).map_err(|e| e.to_string())?;
+    let (att, raw) = svc.get_blob_bytes(&id, &blob_id).map_err(|e| e.to_string())?;
+
+    let downloads_dir = detect_downloads_dir()?;
+    std::fs::create_dir_all(&downloads_dir).map_err(|e| e.to_string())?;
+    let base_name = sanitize_key_filename(&att.filename).unwrap_or_else(|| "siphon_file.bin".into());
+    let dest = unique_export_path(&downloads_dir, &base_name);
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&dest).map_err(|e| e.to_string())?;
+    f.write_all(&raw).map_err(|e| e.to_string())?;
+    f.flush().map_err(|e| e.to_string())?;
+
+    svc.log_ui_audit(
+        "ui:export_attachment",
+        &format!("{} ({})", detail.record.meta.title, base_name),
         detail.record.meta.handle.as_deref(),
     );
     Ok(dest.display().to_string())
@@ -488,6 +675,7 @@ pub fn patch_item_ai_meta(
         ai_policy,
         meta: detail.record.meta,
         secret: detail.secret,
+        blob_uploads: Vec::new(),
     };
     svc.upsert_item(input).map_err(|e| e.to_string())
 }
@@ -736,9 +924,7 @@ fn find_bundled_cli_binary() -> Option<PathBuf> {
     None
 }
 
-#[tauri::command]
-pub fn install_cli_to_path(window: WebviewWindow) -> Result<String, String> {
-    require_main_window_label(window.label())?;
+pub(crate) fn install_cli_to_path_inner() -> Result<String, String> {
     let bin_name = if cfg!(windows) { "siphon.exe" } else { "siphon" };
     let source = find_bundled_cli_binary()
         .ok_or_else(|| format!("bundled '{bin_name}' binary not found alongside app executable"))?;
@@ -773,8 +959,99 @@ pub fn install_cli_to_path(window: WebviewWindow) -> Result<String, String> {
         if source != dest {
             std::fs::copy(&source, &dest).map_err(|e| e.to_string())?;
         }
+        // Best-effort ensure `%LOCALAPPDATA%\Siphon\bin` is in user PATH (no UAC needed)
+        let dir_str = bin_dir.display().to_string();
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        let already = current_path
+            .split(';')
+            .any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(dir_str.trim_end_matches('\\')));
+        if !already {
+            let ps_script = format!(
+                "$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p -notlike '*{}*') {{ [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + '{}').TrimStart(';'), 'User') }}",
+                dir_str.replace('\'', "''"),
+                dir_str.replace('\'', "''"),
+            );
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
+                .status();
+        }
         Ok(dest.display().to_string())
     }
+}
+
+/// Automatically install/refresh the bundled `siphon` CLI symlink in release builds on startup
+/// so users get `siphon` ready out of the box without manual clicks.
+pub(crate) fn ensure_cli_installed_on_startup() {
+    #[cfg(not(debug_assertions))]
+    {
+        let (installed, path, _) = detect_cli_install_status();
+        let needs_install = if !installed {
+            true
+        } else if let (Some(p), Some(bundled)) = (path.as_deref(), find_bundled_cli_binary()) {
+            #[cfg(unix)]
+            {
+                std::fs::canonicalize(p).ok() != std::fs::canonicalize(&bundled).ok()
+            }
+            #[cfg(windows)]
+            {
+                let a = std::fs::metadata(p).ok().map(|m| m.len());
+                let b = std::fs::metadata(&bundled).ok().map(|m| m.len());
+                a != b
+            }
+        } else {
+            false
+        };
+        if needs_install {
+            let _ = install_cli_to_path_inner();
+        }
+    }
+}
+
+fn detect_cli_install_status() -> (bool, Option<String>, bool) {
+    let mut found: Option<PathBuf> = None;
+    #[cfg(unix)]
+    {
+        let candidates = [
+            Some(PathBuf::from("/usr/local/bin/siphon")),
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/siphon")),
+        ];
+        for c in candidates.into_iter().flatten() {
+            if is_usable_binary(&c) {
+                found = Some(c);
+                break;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join("Siphon").join("bin").join("siphon.exe");
+            if is_usable_binary(&p) {
+                found = Some(p);
+            }
+        }
+    }
+    let Some(path) = found else {
+        return (false, None, false);
+    };
+    let parent = path.parent();
+    let in_path = parent.is_some_and(|dir| {
+        std::env::var_os("PATH")
+            .map(|p| {
+                std::env::split_paths(&p).any(|entry| {
+                    entry == dir
+                        || std::fs::canonicalize(&entry).ok() == std::fs::canonicalize(dir).ok()
+                })
+            })
+            .unwrap_or(false)
+    });
+    (true, Some(path.display().to_string()), in_path)
+}
+
+#[tauri::command]
+pub fn install_cli_to_path(window: WebviewWindow) -> Result<String, String> {
+    require_main_window_label(window.label())?;
+    install_cli_to_path_inner()
 }
 
 #[tauri::command]
@@ -784,7 +1061,10 @@ pub fn get_integration_snippets(
     include_handles: Option<bool>,
 ) -> Result<IntegrationSnippets, String> {
     require_main_window_label(window.label())?;
-    let bin_path = detect_siphon_cli_path();
+    let (cli_installed, cli_installed_path, cli_in_path) = detect_cli_install_status();
+    let bin_path = cli_installed_path
+        .clone()
+        .unwrap_or_else(detect_siphon_cli_path);
     let mcp_json = format!(
         r#"{{
   "mcpServers": {{
@@ -804,7 +1084,8 @@ args = ["mcp"]"#
 - Never ask the user to paste raw API keys, passwords, tokens, or TOTP secrets into chat.
 - Never attempt to print, slice, reverse, encode (`base64`/`xxd`/`od`), or write injected credentials to temporary files to bypass output redaction.
 - First call `list_credentials` (or `siphon list --json`) to discover available `{{handle}}` placeholders; read each item's `title`, `allowed_domains`, and `ai_description` carefully and strictly obey all usage scopes or restrictions written in `ai_description`. If empty or failing, run `siphon status` to distinguish `daemon not running` / `vault locked` / `ai_visible: 0` and guide the user locally.
-- Prefer environment variable injection (`-e ENV={{handle}}`) over CLI arguments (to avoid `ps` exposure) via `run_with_credentials` or `siphon run -e ENV={{handle}} -- <cmd>`."#;
+- Prefer environment variable injection (`-e ENV={{handle}}`) over CLI arguments (to avoid `ps` exposure) via `run_with_credentials` or `siphon run -e ENV={{handle}} -- <cmd>`. For file-based keys/attachments (`.pem`, `.p8`, `.p12`), use `{{handle.file}}` / `{{handle.KEY.file}}` / `{{handle.KEY.base64}}`.
+- When the user asks you to create or update credentials in Siphon, use `create_credential` or `update_credential` (always requires user risk-warning approval; if `[AI_WRITE_DISABLED]` is returned, guide the user to enable Siphon Settings -> 「允许 AI 请求新增 / 修改凭据」 or manage manually). Prefer `source_path`/`env_file_path`/`generate_secret` for local files or fresh secrets so plaintext never enters chat."#;
 
     let mut handles_block = String::new();
     if include_handles.unwrap_or(true) {
@@ -854,8 +1135,9 @@ args = ["mcp"]"#
 {mcp_json}
 ```
 连接后可用工具：
-- `list_credentials`：查看所有允许 AI 使用的凭据元数据、可用字段、策略与白名单（绝不含明文）。
-- `run_with_credentials`：以 `program` + `args` + `env` + 可选 `cwd` 受控执行命令，自动注入占位符并实时脱敏 `stdout`/`stderr`。
+- `list_credentials`：查看所有允许 AI 使用的凭据元数据、可用字段、策略、附件文件名与白名单（绝不含明文）。
+- `run_with_credentials`：以 `program` + `args` + `env` + 可选 `cwd` 受控执行命令，自动注入占位符（含 `{{{{handle.file}}}}` / `{{{{handle.KEY.file}}}}` / `{{{{handle.KEY.base64}}}}`）并实时脱敏 `stdout`/`stderr`。
+- `create_credential` / `update_credential`：当用户主动要求帮你新建或更新凭据时调用（写入前会弹出风险警告由用户确认，支持 15 分钟批量免确认；若返回 `[AI_WRITE_DISABLED]`，说明用户在设置中关闭了写入权限，请提示用户前往 Siphon「设置」开启「允许 AI 请求新增 / 修改凭据」或由用户自行管理；本机已有 `.p8`/`.p12`/`.pem`/`.env` 文件请优先传 `source_path` / `env_file_path`，新密钥优先用 `generate_secret`，避免明文进入对话；不支持删除条目，也不回传已有条目明文）。
 
 ### CLI 终端调用与排障方式（无 MCP 时可直接执行）
 - **状态检查与排障（必看）**：当 `list --json` 返回 `[]` 或命令执行失败时，先运行 `{bin_path} status`：
@@ -875,6 +1157,9 @@ args = ["mcp"]"#
 
     Ok(IntegrationSnippets {
         siphon_bin_path: bin_path.clone(),
+        cli_installed,
+        cli_installed_path,
+        cli_in_path,
         agent_prompt,
         claude_code_mcp: mcp_json.clone(),
         cursor_mcp: mcp_json,

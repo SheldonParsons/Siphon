@@ -45,7 +45,11 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
             primary: Some("sk-proj-UltraSecretValue999".into()),
             totp: None,
             custom_fields: vec![],
+            ssh_key: None,
+            ssh_passphrase: None,
+            auth_token: None,
         },
+        blob_uploads: vec![],
     })
     .unwrap();
 
@@ -72,7 +76,11 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
                 algorithm: TotpAlgorithm::Sha1,
             }),
             custom_fields: vec![],
+            ssh_key: None,
+            ssh_passphrase: None,
+            auth_token: None,
         },
+        blob_uploads: vec![],
     })
     .unwrap();
 
@@ -300,8 +308,65 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
     assert!(lines[0].contains("\"siphon\""));
     assert!(lines[1].contains("list_credentials"));
     assert!(lines[1].contains("run_with_credentials"));
+    assert!(lines[1].contains("create_credential"));
+    assert!(lines[1].contains("update_credential"));
     assert!(lines[2].contains("len=6"), "got: {}", lines[2]);
     assert!(lines[2].contains("[REDACTED:demo_totp]"), "got: {}", lines[2]);
+
+    // 5a-2. MCP create_credential is blocked with [AI_WRITE_DISABLED] when disabled in settings,
+    //       then succeeds with zero plaintext returned once enabled & approved.
+    {
+        let mut guard = shared.lock().unwrap();
+        let mut cfg = guard.config().clone();
+        cfg.allow_ai_write = false;
+        guard.update_config(cfg).unwrap();
+    }
+    {
+        let mut mcp_w = clean_cmd()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = mcp_w.stdin.take().unwrap();
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"create_credential","arguments":{{"title":"MCP Blocked","category":"api_key","primary":"sk-blocked-123"}}}}}}"#
+            )
+            .unwrap();
+        }
+        let out_w = mcp_w.wait_with_output().unwrap();
+        let text_w = String::from_utf8_lossy(&out_w.stdout);
+        assert!(text_w.contains("AI_WRITE_DISABLED"), "expected AI_WRITE_DISABLED, got: {text_w}");
+    }
+
+    {
+        let mut guard = shared.lock().unwrap();
+        let mut cfg = guard.config().clone();
+        cfg.allow_ai_write = true;
+        guard.update_config(cfg).unwrap();
+    }
+    {
+        let mut mcp_w2 = clean_cmd()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = mcp_w2.stdin.take().unwrap();
+            writeln!(
+                stdin,
+                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"create_credential","arguments":{{"title":"MCP Created Key","category":"api_key","primary":"sk-mcp-super-secret-xyz","ai_description":"Created via MCP"}}}}}}"#
+            )
+            .unwrap();
+        }
+        let out_w2 = mcp_w2.wait_with_output().unwrap();
+        let text_w2 = String::from_utf8_lossy(&out_w2.stdout);
+        assert!(text_w2.contains("\"action\": \"created\"") || text_w2.contains("\\\"action\\\": \\\"created\\\""), "got: {text_w2}");
+        assert!(!text_w2.contains("sk-mcp-super-secret-xyz"), "MCP response must NEVER echo secret back!");
+    }
 
     // 5b. E2E zero-race check: `{{handle.file}}` MUST already be wiped & removed before CLI exits (0ms sleep!)
     let pem_text = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH PRIVATE KEY-----\n";
@@ -325,7 +390,11 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
                 primary: Some(pem_text.into()),
                 totp: None,
                 custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
             },
+            blob_uploads: vec![],
         })
         .unwrap();
 

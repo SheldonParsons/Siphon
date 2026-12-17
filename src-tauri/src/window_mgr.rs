@@ -127,8 +127,13 @@ pub fn open_main_window(app: &AppHandle) {
     }
 
     // Start hidden until React commits its first frame (prevents WKWebView white flash)
+    let title = if cfg!(debug_assertions) {
+        "Siphon [DEV]"
+    } else {
+        "Siphon"
+    };
     let mut builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
-        .title("Siphon")
+        .title(title)
         .inner_size(1120.0, 720.0)
         .min_inner_size(900.0, 600.0)
         .center()

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowUpDown,
@@ -146,8 +147,17 @@ export function App() {
       refresh();
     };
     window.addEventListener("focus", onFocus);
+    let unlistenChanged: (() => void) | null = null;
+    listen("siphon://vault-changed", () => {
+      refresh();
+    })
+      .then((fn) => {
+        unlistenChanged = fn;
+      })
+      .catch(() => {});
     return () => {
       unsub();
+      unlistenChanged?.();
       window.removeEventListener("focus", onFocus);
     };
   }, []);
@@ -488,7 +498,7 @@ export function App() {
       {/* Dev mode banner (debug_assertions only) */}
       {boot?.is_dev_mode && (
         <div className="h-7 shrink-0 px-4 bg-warn-soft border-b border-line text-xs text-warn flex items-center justify-center gap-2">
-          <span>开发模式（tauri dev）· 仅用于本地调试，请勿存放真实生产凭据</span>
+          <span>开发模式（Siphon-Dev 独立隔离库）· 与正式版完全隔离，可并行调试</span>
         </div>
       )}
 
