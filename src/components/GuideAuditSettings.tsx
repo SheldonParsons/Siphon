@@ -14,6 +14,7 @@ import {
 import {
   api,
   AuditEntry,
+  AutostartStatus,
   IntegrationSnippets,
   isMac,
   ThemePref,
@@ -466,7 +467,35 @@ export function SettingsView({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProg, setUpdateProg] = useState<UpdateProgress | null>(null);
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [autostartBusy, setAutostartBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const loadAutostart = () => {
+      api
+        .getAutostartStatus()
+        .then(setAutostart)
+        .catch(() => {});
+    };
+    loadAutostart();
+    window.addEventListener("focus", loadAutostart);
+    return () => window.removeEventListener("focus", loadAutostart);
+  }, []);
+
+  const toggleAutostart = async (next: boolean) => {
+    if (autostartBusy || autostart?.is_dev_mode) return;
+    setAutostartBusy(true);
+    try {
+      const updated = await api.setAutostartEnabled(next);
+      setAutostart(updated);
+      onToast(updated.enabled ? "已开启开机自动启动" : "已关闭开机自动启动");
+    } catch (e) {
+      onToast("设置开机自启失败", String(e));
+    } finally {
+      setAutostartBusy(false);
+    }
+  };
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -784,10 +813,29 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Appearance & Shortcut */}
+        {/* General, Appearance & Shortcut */}
         <section>
-          <h3 className="text-md font-semibold text-ink mb-2.5">外观与快捷键</h3>
+          <h3 className="text-md font-semibold text-ink mb-2.5">通用与快捷键</h3>
           <div className="rounded-2xl bg-group">
+            <div className="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-line">
+              <div className="min-w-0">
+                <div className="text-base font-medium text-ink">开机自动启动</div>
+                <div className="text-xs text-ink-2 mt-0.5 leading-relaxed">
+                  {autostart?.is_dev_mode
+                    ? "开发模式不注册开机自启，避免影响正式版启动项"
+                    : "登录系统后静默驻留后台并保持锁定，首次使用时按需解锁"}
+                </div>
+              </div>
+              <Switch
+                checked={autostart?.enabled ?? false}
+                disabled={autostartBusy || !autostart || !autostart.supported}
+                onChange={toggleAutostart}
+                label=""
+                size="sm"
+                color="#3A3D44"
+              />
+            </div>
+
             <div className="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-line">
               <div>
                 <div className="text-base font-medium text-ink">外观主题</div>

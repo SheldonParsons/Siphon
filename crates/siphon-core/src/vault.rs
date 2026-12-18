@@ -63,6 +63,7 @@ pub enum ApprovalDecision {
 }
 
 pub type ApprovalHandler = Arc<dyn Fn(&ApprovalRequest) -> ApprovalDecision + Send + Sync>;
+pub type UnlockHandler = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// Resolved execution plan kept strictly inside Daemon RAM (zeroized on drop).
 /// Any ephemeral key files materialized for `{{handle.file}}` are overwritten with zeroes
@@ -155,6 +156,7 @@ pub struct VaultService {
     config: VaultConfig,
     state: Option<UnlockedState>,
     approval_handler: Option<ApprovalHandler>,
+    unlock_handler: Option<UnlockHandler>,
     on_vault_changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -174,12 +176,21 @@ impl VaultService {
             config,
             state: None,
             approval_handler: None,
+            unlock_handler: None,
             on_vault_changed: None,
         })
     }
 
     pub fn set_approval_handler(&mut self, handler: Box<dyn Fn(&ApprovalRequest) -> ApprovalDecision + Send + Sync>) {
         self.approval_handler = Some(Arc::from(handler));
+    }
+
+    pub fn set_unlock_handler(&mut self, handler: Box<dyn Fn(&str) -> bool + Send + Sync>) {
+        self.unlock_handler = Some(Arc::from(handler));
+    }
+
+    pub fn unlock_handler(&self) -> Option<UnlockHandler> {
+        self.unlock_handler.clone()
     }
 
     pub fn set_vault_changed_handler(&mut self, handler: Box<dyn Fn() + Send + Sync>) {
@@ -1493,9 +1504,40 @@ impl VaultService {
 }
 
 /// Top-level IPC handler used by both the Tauri daemon and E2E tests.
-/// F-05: Releases `vault.lock()` BEFORE blocking on user approval AND before spawning child process,
-/// so GUI / `Status` / `Lock` NEVER deadlock or stall during approval or command execution.
+/// F-05: Releases `vault.lock()` BEFORE blocking on user unlock/approval AND before spawning
+/// child processes, so GUI / `Status` / `Lock` NEVER deadlock or stall during prompts.
 pub fn dispatch_ipc_stream(vault: &Arc<Mutex<VaultService>>, req: IpcRequest, sender: &FrameSender) {
+    // On-demand unlock wakeup: if the vault is initialized & locked (e.g. after silent autostart),
+    // wake the interactive unlock UI lock-free for credential/exec/write requests, while keeping
+    // Ping / Status / Lock strictly non-interactive.
+    let unlock_reason: Option<(&str, bool)> = match &req {
+        IpcRequest::ListCredentials => Some(("AI 助手正在查询可用凭据列表，解锁后将自动继续", false)),
+        IpcRequest::ExecCommand { .. } => Some(("AI 助手 / CLI 正在请求注入凭据，解锁后将自动继续", false)),
+        IpcRequest::CreateCredential { .. } => Some(("AI 助手正在请求新建凭据，解锁后将进入风险确认", true)),
+        IpcRequest::UpdateCredential { .. } => Some(("AI 助手正在请求更新凭据，解锁后将进入风险确认", true)),
+        IpcRequest::Ping | IpcRequest::Status | IpcRequest::Lock => None,
+    };
+    if let Some((reason, requires_ai_write)) = unlock_reason {
+        let maybe_handler = {
+            if let Ok(mut guard) = vault.lock() {
+                if guard.is_locked()
+                    && guard.is_initialized().unwrap_or(false)
+                    && (!requires_ai_write || guard.config().allow_ai_write)
+                {
+                    guard.unlock_handler()
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(handler) = maybe_handler {
+            // Completely lock-free wait while user unlocks via Touch ID / Windows Hello / password
+            let _ = handler(reason);
+        }
+    }
+
     match req {
         IpcRequest::CreateCredential { source, req } => {
             dispatch_ai_write(vault, sender, |guard| guard.evaluate_ai_create(&source, req));

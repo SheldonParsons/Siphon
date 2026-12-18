@@ -7,10 +7,11 @@ import { GlassButton } from "@/components/liquid-glass";
 interface Props {
   initialized: boolean;
   keychainEnabled: boolean;
+  unlockReason?: string | null;
   onUnlocked: (state: BootstrapState) => void;
 }
 
-export function UnlockView({ initialized, keychainEnabled, onUnlocked }: Props) {
+export function UnlockView({ initialized, keychainEnabled, unlockReason, onUnlocked }: Props) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -77,13 +78,19 @@ export function UnlockView({ initialized, keychainEnabled, onUnlocked }: Props) 
       <h1 className="text-xl font-semibold tracking-tight text-ink">
         {initialized ? "Siphon 已锁定" : "创建你的本地保险库"}
       </h1>
-      <p className="text-sm text-ink-2 mt-1 mb-7 text-center">
+      <p className="text-sm text-ink-2 mt-1 mb-5 text-center">
         {initialized
           ? isMac
             ? "输入主密码，或使用 Touch ID 解锁"
             : "输入主密码，或使用 Windows Hello 解锁"
           : "设置一个主密码，所有密钥将使用 AES-256 加密保存在本机"}
       </p>
+
+      {initialized && unlockReason && (
+        <div className="mb-5 max-w-[340px] rounded-xl bg-group border border-line px-3.5 py-2 text-xs text-ink-2 text-center leading-relaxed">
+          {unlockReason}
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="w-[300px] flex flex-col gap-3">
         <label className="field h-11 flex items-center gap-2 pl-4 pr-1.5">

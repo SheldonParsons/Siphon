@@ -15,8 +15,10 @@ use siphon_core::vault::{
 };
 
 use crate::approval::ApprovalCoordinator;
+use crate::autostart::{self, AutostartStatus};
 use crate::biometric;
 use crate::clipboard;
+use crate::unlock::UnlockCoordinator;
 use crate::window_mgr;
 
 pub type SharedVault = Arc<Mutex<VaultService>>;
@@ -38,6 +40,7 @@ pub struct BootstrapState {
     pub initialized: bool,
     pub locked: bool,
     pub is_dev_mode: bool,
+    pub unlock_reason: Option<String>,
     pub config: VaultConfig,
     pub records: Vec<ItemRecord>,
 }
@@ -104,16 +107,25 @@ pub fn reveal_window(app: AppHandle, label: String) {
 pub fn get_bootstrap_state(
     window: WebviewWindow,
     state: State<'_, SharedVault>,
+    unlock_coord: State<'_, UnlockCoordinator>,
 ) -> Result<BootstrapState, String> {
     require_main_window_label(window.label())?;
-    bootstrap_state_inner(&state)
+    bootstrap_state_inner(&state, &unlock_coord)
 }
 
-fn bootstrap_state_inner(state: &State<'_, SharedVault>) -> Result<BootstrapState, String> {
+fn bootstrap_state_inner(
+    state: &State<'_, SharedVault>,
+    unlock_coord: &State<'_, UnlockCoordinator>,
+) -> Result<BootstrapState, String> {
     let mut svc = lock_vault_state(state)?;
     let initialized = svc.is_initialized().map_err(|e| e.to_string())?;
     let locked = svc.is_locked();
     let config = svc.config().clone();
+    let unlock_reason = if locked {
+        unlock_coord.current_reason()
+    } else {
+        None
+    };
     let records = if locked {
         Vec::new()
     } else {
@@ -123,6 +135,7 @@ fn bootstrap_state_inner(state: &State<'_, SharedVault>) -> Result<BootstrapStat
         initialized,
         locked,
         is_dev_mode: cfg!(debug_assertions),
+        unlock_reason,
         config,
         records,
     })
@@ -133,6 +146,7 @@ pub fn init_vault(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, SharedVault>,
+    unlock_coord: State<'_, UnlockCoordinator>,
     password: String,
 ) -> Result<BootstrapState, String> {
     require_main_window_label(window.label())?;
@@ -141,7 +155,8 @@ pub fn init_vault(
         svc.init(&password).map_err(|e| e.to_string())?;
     }
     window_mgr::set_tray_state(&app, window_mgr::TrayVisualState::Unlocked);
-    bootstrap_state_inner(&state)
+    unlock_coord.notify_unlocked(&app);
+    bootstrap_state_inner(&state, &unlock_coord)
 }
 
 #[tauri::command]
@@ -149,6 +164,7 @@ pub fn unlock_vault(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, SharedVault>,
+    unlock_coord: State<'_, UnlockCoordinator>,
     password: String,
 ) -> Result<BootstrapState, String> {
     require_main_window_label(window.label())?;
@@ -157,7 +173,8 @@ pub fn unlock_vault(
         svc.unlock_with_password(&password).map_err(|e| e.to_string())?;
     }
     window_mgr::set_tray_state(&app, window_mgr::TrayVisualState::Unlocked);
-    bootstrap_state_inner(&state)
+    unlock_coord.notify_unlocked(&app);
+    bootstrap_state_inner(&state, &unlock_coord)
 }
 
 #[tauri::command]
@@ -165,6 +182,7 @@ pub async fn unlock_with_keychain(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, SharedVault>,
+    unlock_coord: State<'_, UnlockCoordinator>,
 ) -> Result<BootstrapState, String> {
     require_main_window_label(window.label())?;
     {
@@ -199,8 +217,9 @@ pub async fn unlock_with_keychain(
     };
     if unlocked {
         window_mgr::set_tray_state(&app, window_mgr::TrayVisualState::Unlocked);
+        unlock_coord.notify_unlocked(&app);
     }
-    bootstrap_state_inner(&state)
+    bootstrap_state_inner(&state, &unlock_coord)
 }
 
 #[tauri::command]
@@ -833,12 +852,13 @@ pub fn update_config(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, SharedVault>,
-    config: VaultConfig,
+    mut config: VaultConfig,
 ) -> Result<VaultConfig, String> {
     require_main_window_label(window.label())?;
-    let old_shortcut = {
+    let (old_shortcut, old_auto_start, old_auto_start_init) = {
         let svc = lock_vault_state(&state)?;
-        svc.config().shortcut.clone()
+        let c = svc.config();
+        (c.shortcut.clone(), c.auto_start, c.auto_start_initialized)
     };
 
     if config.shortcut != old_shortcut {
@@ -848,9 +868,33 @@ pub fn update_config(
         }
     }
 
+    // Preserve autostart flags managed exclusively by `set_autostart_enabled` / startup reconcile.
+    config.auto_start = old_auto_start;
+    config.auto_start_initialized = old_auto_start_init;
+
     let mut svc = lock_vault_state(&state)?;
     svc.update_config(config.clone()).map_err(|e| e.to_string())?;
     Ok(config)
+}
+
+#[tauri::command]
+pub fn get_autostart_status(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<AutostartStatus, String> {
+    require_main_window_label(window.label())?;
+    Ok(autostart::status(&app))
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, SharedVault>,
+    enabled: bool,
+) -> Result<AutostartStatus, String> {
+    require_main_window_label(window.label())?;
+    autostart::set_enabled(&app, &state, enabled)
 }
 
 #[tauri::command]

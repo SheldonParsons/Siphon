@@ -148,6 +148,7 @@ export function App() {
     };
     window.addEventListener("focus", onFocus);
     let unlistenChanged: (() => void) | null = null;
+    let unlistenUnlock: (() => void) | null = null;
     listen("siphon://vault-changed", () => {
       refresh();
     })
@@ -155,9 +156,17 @@ export function App() {
         unlistenChanged = fn;
       })
       .catch(() => {});
+    listen("siphon://unlock-requested", () => {
+      refresh();
+    })
+      .then((fn) => {
+        unlistenUnlock = fn;
+      })
+      .catch(() => {});
     return () => {
       unsub();
       unlistenChanged?.();
+      unlistenUnlock?.();
       window.removeEventListener("focus", onFocus);
     };
   }, []);
@@ -510,6 +519,7 @@ export function App() {
           <UnlockView
             initialized={boot.initialized}
             keychainEnabled={boot.config.keychain_enabled}
+            unlockReason={boot.unlock_reason}
             onUnlocked={(state) => {
               setBoot(state);
               setSelectedId(state.records[0]?.id ?? null);

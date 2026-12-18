@@ -67,6 +67,9 @@ pub fn bring_to_front(app: &AppHandle, win: &WebviewWindow) {
 /// Warm-hide the main window for instant (<16ms) re-open, and destroy the WebView
 /// automatically if it remains hidden for 5 minutes to keep background RAM minimal.
 pub fn hide_main_window(app: &AppHandle) {
+    if let Some(unlock) = app.try_state::<crate::unlock::UnlockCoordinator>() {
+        unlock.notify_window_dismissed();
+    }
     let Some(win) = app.get_webview_window(MAIN_LABEL) else {
         return;
     };

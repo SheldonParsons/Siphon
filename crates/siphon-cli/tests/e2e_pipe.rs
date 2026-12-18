@@ -429,7 +429,7 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
         pem_text.len().to_string()
     );
 
-    // 6. siphon lock locks vault and blocks subsequent list
+    // 6. siphon lock locks vault and blocks subsequent list (when no unlock handler is set)
     let lock_out = Command::new(bin)
         .arg("lock")
         .env("SIPHON_DATA_DIR", &dir)
@@ -443,6 +443,56 @@ fn cli_and_mcp_zero_exposure_end_to_end() {
         .unwrap();
     assert!(!locked_list.status.success());
     assert!(String::from_utf8_lossy(&locked_list.stderr).contains("LOCKED"));
+
+    // 7. On-demand unlock wakeup: `status` never wakes unlock, while `list` wakes lock-free & succeeds
+    let unlock_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let unlock_calls_cb = unlock_calls.clone();
+    let shared_for_unlock = shared.clone();
+    shared.lock().unwrap().set_unlock_handler(Box::new(move |_reason| {
+        unlock_calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // Proves vault.lock() is NOT held while unlock handler runs (would deadlock otherwise)
+        shared_for_unlock
+            .lock()
+            .unwrap()
+            .unlock_with_password("e2e-master-pass")
+            .is_ok()
+    }));
+
+    let status_locked = clean_cmd().arg("status").output().unwrap();
+    assert!(status_locked.status.success());
+    assert!(String::from_utf8_lossy(&status_locked.stdout).contains("vault: locked"));
+    assert_eq!(
+        unlock_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "`siphon status` must NEVER trigger on-demand unlock wakeup"
+    );
+
+    let list_woken = clean_cmd().args(["list", "--json"]).output().unwrap();
+    assert!(
+        list_woken.status.success(),
+        "on-demand unlock should let `siphon list` succeed immediately: {}",
+        String::from_utf8_lossy(&list_woken.stderr)
+    );
+    assert_eq!(unlock_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(String::from_utf8_lossy(&list_woken.stdout).contains("openai_key"));
+
+    // Dismissed unlock wakeup returns LOCKED cleanly
+    shared.lock().unwrap().lock();
+    shared
+        .lock()
+        .unwrap()
+        .set_unlock_handler(Box::new(|_reason| false));
+    let list_dismissed = clean_cmd().arg("list").output().unwrap();
+    assert!(!list_dismissed.status.success());
+    assert!(String::from_utf8_lossy(&list_dismissed.stderr).contains("LOCKED"));
+
+    // 8. Legacy VaultConfig JSON defaults `auto_start = true`, `auto_start_initialized = false`
+    let legacy_cfg: siphon_core::model::VaultConfig = serde_json::from_str(
+        r#"{"idle_lock_seconds":0,"clipboard_clear_seconds":0,"shortcut":"CmdOrCtrl+Shift+K","keychain_enabled":true}"#,
+    )
+    .unwrap();
+    assert!(legacy_cfg.auto_start);
+    assert!(!legacy_cfg.auto_start_initialized);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

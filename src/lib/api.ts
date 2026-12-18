@@ -144,12 +144,21 @@ export interface VaultConfig {
   guard_high_risk_commands: boolean;
   trust_loopback_proxy: boolean;
   allow_ai_write: boolean;
+  auto_start?: boolean;
+  auto_start_initialized?: boolean;
+}
+
+export interface AutostartStatus {
+  supported: boolean;
+  enabled: boolean;
+  is_dev_mode: boolean;
 }
 
 export interface BootstrapState {
   initialized: boolean;
   locked: boolean;
   is_dev_mode: boolean;
+  unlock_reason?: string | null;
   config: VaultConfig;
   records: ItemRecord[];
 }
@@ -249,6 +258,9 @@ export const api = {
   decodeTotpQr: (imageBytes: number[]) => invoke<TotpConfig>("decode_totp_qr", { imageBytes }),
   copySecret: (value: string, isSecret: boolean) => invoke<void>("copy_secret", { value, isSecret }),
   updateConfig: (config: VaultConfig) => invoke<VaultConfig>("update_config", { config }),
+  getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
+  setAutostartEnabled: (enabled: boolean) =>
+    invoke<AutostartStatus>("set_autostart_enabled", { enabled }),
   listAudits: (limit = 150) => invoke<AuditEntry[]>("list_audits", { limit }),
   installCliToPath: () => invoke<string>("install_cli_to_path"),
   getIntegrationSnippets: (includeHandles = true) =>

@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod approval;
+mod autostart;
 mod biometric;
 mod clipboard;
 mod commands;
+mod unlock;
 mod updater;
 mod window_mgr;
 
@@ -20,6 +22,7 @@ use siphon_core::vault::{VaultService, dispatch_ipc_stream};
 
 use crate::approval::ApprovalCoordinator;
 use crate::commands::SharedVault;
+use crate::unlock::UnlockCoordinator;
 
 fn main() {
     let vault_path = default_vault_path();
@@ -28,6 +31,8 @@ fn main() {
 
     let shared_vault: SharedVault = Arc::new(Mutex::new(svc));
     let approval_coord = ApprovalCoordinator::default();
+    let unlock_coord = UnlockCoordinator::default();
+    let launched_by_autostart = autostart::is_launched_by_autostart();
 
     // Background local IPC server thread (serves `siphon` CLI & `siphon mcp` with zero plaintext over IPC)
     let ipc_vault = shared_vault.clone();
@@ -49,21 +54,29 @@ fn main() {
 
     let setup_vault = shared_vault.clone();
     let setup_coord = approval_coord.clone();
+    let setup_unlock = unlock_coord.clone();
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .manage(shared_vault.clone())
         .manage(approval_coord)
+        .manage(unlock_coord)
         .manage(updater::PendingUpdate(Mutex::new(None)));
 
     #[cfg(not(debug_assertions))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            window_mgr::open_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !autostart::args_contain_autostart(&args) {
+                window_mgr::open_main_window(app);
+            }
         }));
     }
 
     let app = builder
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![autostart::AUTOSTART_ARG]),
+        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -94,6 +107,8 @@ fn main() {
             commands::resolve_approval,
             commands::copy_secret,
             commands::update_config,
+            commands::get_autostart_status,
+            commands::set_autostart_enabled,
             commands::list_audits,
             commands::install_cli_to_path,
             commands::get_integration_snippets,
@@ -101,13 +116,18 @@ fn main() {
             updater::install_update,
         ])
         .setup(move |app| {
-            // Wire interactive approval popup & live vault-change notifications into VaultService
+            // Wire interactive approval popup, on-demand unlock wakeup & live vault-change notifications
             let app_for_approval = app.handle().clone();
+            let app_for_unlock = app.handle().clone();
             let app_for_notify = app.handle().clone();
             let coord_for_approval = setup_coord.clone();
+            let coord_for_unlock = setup_unlock.clone();
             if let Ok(mut v) = setup_vault.lock() {
                 v.set_approval_handler(Box::new(move |req| {
                     coord_for_approval.prompt(&app_for_approval, req)
+                }));
+                v.set_unlock_handler(Box::new(move |reason| {
+                    coord_for_unlock.request_unlock(&app_for_unlock, reason)
                 }));
                 v.set_vault_changed_handler(Box::new(move || {
                     let _ = app_for_notify.emit("siphon://vault-changed", ());
@@ -194,17 +214,31 @@ fn main() {
                 commands::ensure_cli_installed_on_startup();
             });
 
+            // Reconcile OS launch-at-login (defaults to enabled on first release launch; respects user changes)
+            autostart::reconcile_on_startup(app.handle(), &setup_vault);
+
+            // Launch silently into tray on OS login (`--autostart`), but open main window
+            // immediately when the user launches Siphon manually from Launchpad / Desktop / Start Menu.
+            if !launched_by_autostart {
+                window_mgr::open_main_window(app.handle());
+            }
+
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error building Siphon Tauri application");
 
     // Keep background tray daemon alive when main WebView window is destroyed
-    app.run(|_app_handle, event| {
-        if let RunEvent::ExitRequested { api, code, .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() {
                 api.prevent_exit();
             }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            window_mgr::open_main_window(app_handle);
+        }
+        _ => {}
     });
 }

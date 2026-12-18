@@ -454,6 +454,13 @@ pub struct VaultConfig {
     /// turning this off switches AI access to strict read-only without popups.
     #[serde(default = "default_true")]
     pub allow_ai_write: bool,
+    /// Launch Siphon silently into the system tray at OS login (default: true).
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+    /// Tracks whether first-launch OS autostart registration has already run so disabling
+    /// Siphon in OS Login Items / Task Manager is respected rather than overwritten.
+    #[serde(default)]
+    pub auto_start_initialized: bool,
 }
 
 impl Default for VaultConfig {
@@ -470,6 +477,8 @@ impl Default for VaultConfig {
             guard_high_risk_commands: false,
             trust_loopback_proxy: true,
             allow_ai_write: true,
+            auto_start: true,
+            auto_start_initialized: false,
         }
     }
 }
