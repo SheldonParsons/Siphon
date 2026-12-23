@@ -143,6 +143,7 @@ export interface VaultConfig {
   keychain_enabled: boolean;
   guard_high_risk_commands: boolean;
   trust_loopback_proxy: boolean;
+  trusted_local_proxies: string[];
   allow_ai_write: boolean;
   auto_start?: boolean;
   auto_start_initialized?: boolean;

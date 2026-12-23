@@ -450,13 +450,26 @@ mod tests {
             .unwrap(),
             vault::ExecPlan::Ready(_)
         ));
-        // Explicit `-e HTTPS_PROXY=http://127.0.0.1:7890` on `nested_a` MUST still require approval
+        // Explicit `-e HTTPS_PROXY=http://127.0.0.1:7890` is a trusted local loopback proxy by default
         assert!(matches!(
             svc.evaluate_exec(
                 "cli",
                 TEST_SAFE_BIN,
                 &["{{nested_a}}".into()],
                 &[("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into())],
+                sys_path.clone(),
+                None,
+            )
+            .unwrap(),
+            vault::ExecPlan::Ready(_)
+        ));
+        // Explicit `-e HTTPS_PROXY=http://attacker.proxy:8080` MUST still force high-risk approval
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_SAFE_BIN,
+                &["{{nested_a}}".into()],
+                &[("HTTPS_PROXY".into(), "http://attacker.proxy:8080".into())],
                 sys_path.clone(),
                 None,
             )
@@ -1844,6 +1857,296 @@ mod tests {
             },
         );
         assert!(matches!(priv_upd, Err(Error::NotFound(_))));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trusted_local_proxy_whitelist_and_external_rejection() {
+        #[cfg(unix)]
+        const TEST_CURL: &str = "/usr/bin/curl";
+        #[cfg(windows)]
+        const TEST_CURL: &str = r"C:\Windows\System32\curl.exe";
+        #[cfg(unix)]
+        const TEST_SYS_PATH: &str = "/usr/bin:/bin";
+        #[cfg(windows)]
+        const TEST_SYS_PATH: &str = r"C:\Windows\System32";
+
+        let dir = std::env::temp_dir().join(format!("siphon-proxy-{}", crypto::random_id()));
+        let db = dir.join("vault.db");
+        let sys_path = vec![("PATH".into(), TEST_SYS_PATH.into())];
+
+        let mut svc = VaultService::open(&db).unwrap();
+        svc.init("proxy-test-pass-99").unwrap();
+        svc.set_approval_handler(Box::new(|_| ApprovalDecision::Deny));
+        let mut cfg = svc.config().clone();
+        cfg.keychain_enabled = false;
+        cfg.guard_high_risk_commands = true;
+        svc.update_config(cfg).unwrap();
+
+        svc.upsert_item(ItemInput {
+            id: None,
+            category: Category::ApiKey,
+            lifecycle: Lifecycle::LongTerm,
+            expires_at: None,
+            ai_visible: true,
+            ai_policy: AiPolicy::Silent,
+            meta: ItemMeta {
+                title: "OpenAI".into(),
+                handle: Some("openai_proxy_test".into()),
+                allowed_domains: vec!["api.openai.com".into()],
+                ..Default::default()
+            },
+            secret: ItemSecret {
+                primary: Some("sk-proxy-test-12345".into()),
+                totp: None,
+                custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
+            },
+            blob_uploads: vec![],
+        })
+        .unwrap();
+
+        svc.upsert_item(ItemInput {
+            id: None,
+            category: Category::ApiKey,
+            lifecycle: Lifecycle::LongTerm,
+            expires_at: None,
+            ai_visible: true,
+            ai_policy: AiPolicy::Confirm,
+            meta: ItemMeta {
+                title: "Confirm Key".into(),
+                handle: Some("confirm_proxy_test".into()),
+                allowed_domains: vec!["api.openai.com".into()],
+                ..Default::default()
+            },
+            secret: ItemSecret {
+                primary: Some("sk-confirm-proxy-12345".into()),
+                totp: None,
+                custom_fields: vec![],
+                ssh_key: None,
+                ssh_passphrase: None,
+                auth_token: None,
+            },
+            blob_uploads: vec![],
+        })
+        .unwrap();
+
+        // 1. Default (`trust_loopback_proxy=true`, `trusted_local_proxies=[]`):
+        //    All loopback formats (with/without scheme, IPv4, localhost, IPv6, socks5) pass silently
+        //    whether inherited or passed via `-e`.
+        for proxy_val in [
+            "http://127.0.0.1:7890",
+            "socks5://127.0.0.1:7891",
+            "localhost:7890",
+            "http://[::1]:7890",
+            "[::1]:7890",
+        ] {
+            let mut inherited = sys_path.clone();
+            inherited.push(("HTTPS_PROXY".into(), proxy_val.into()));
+            assert!(
+                matches!(
+                    svc.evaluate_exec(
+                        "cli",
+                        TEST_CURL,
+                        &["https://api.openai.com/v1/models".into()],
+                        &[("K".into(), "{{openai_proxy_test}}".into())],
+                        inherited,
+                        None,
+                    )
+                    .unwrap(),
+                    vault::ExecPlan::Ready(_)
+                ),
+                "inherited loopback proxy {proxy_val} should pass silently"
+            );
+            assert!(
+                matches!(
+                    svc.evaluate_exec(
+                        "cli",
+                        TEST_CURL,
+                        &["https://api.openai.com/v1/models".into()],
+                        &[
+                            ("K".into(), "{{openai_proxy_test}}".into()),
+                            ("HTTPS_PROXY".into(), proxy_val.into()),
+                        ],
+                        sys_path.clone(),
+                        None,
+                    )
+                    .unwrap(),
+                    vault::ExecPlan::Ready(_)
+                ),
+                "explicit -e loopback proxy {proxy_val} should pass silently"
+            );
+        }
+
+        // 2. Confirm policy & exfiltration flags STILL trigger confirmation even with trusted proxy
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_CURL,
+                &["https://api.openai.com/v1/models".into()],
+                &[
+                    ("K".into(), "{{confirm_proxy_test}}".into()),
+                    ("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into()),
+                ],
+                sys_path.clone(),
+                None,
+            )
+            .unwrap(),
+            vault::ExecPlan::NeedsApproval { .. }
+        ));
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_CURL,
+                &["-o".into(), "/tmp/leak.txt".into(), "https://api.openai.com/v1".into()],
+                &[
+                    ("K".into(), "{{openai_proxy_test}}".into()),
+                    ("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into()),
+                ],
+                sys_path.clone(),
+                None,
+            )
+            .unwrap(),
+            vault::ExecPlan::NeedsApproval { request, .. } if !request.allow_grace
+        ));
+
+        // 3. External proxy & spoofing tricks MUST be blocked/escalated
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_CURL,
+                &["https://api.openai.com/v1/models".into()],
+                &[
+                    ("K".into(), "{{openai_proxy_test}}".into()),
+                    ("HTTPS_PROXY".into(), "http://192.168.1.50:7890".into()),
+                ],
+                sys_path.clone(),
+                None,
+            ),
+            Err(Error::DomainBlocked(_))
+        ));
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_CURL,
+                &["https://api.openai.com/v1/models".into()],
+                &[
+                    ("K".into(), "{{openai_proxy_test}}".into()),
+                    ("HTTPS_PROXY".into(), r"http://evil.com\@127.0.0.1:7890".into()),
+                ],
+                sys_path.clone(),
+                None,
+            ),
+            Err(Error::DomainBlocked(_))
+        ));
+
+        // 4. Config validation rejects external hosts & malformed proxy entries
+        let mut bad_cfg = svc.config().clone();
+        bad_cfg.trusted_local_proxies = vec!["evil.com:7890".into()];
+        assert!(matches!(svc.update_config(bad_cfg), Err(Error::InvalidInput(_))));
+
+        let mut bad_ip_cfg = svc.config().clone();
+        bad_ip_cfg.trusted_local_proxies = vec!["192.168.1.10:7890".into()];
+        assert!(matches!(svc.update_config(bad_ip_cfg), Err(Error::InvalidInput(_))));
+
+        // 5. Explicit whitelist (`127.0.0.1:7890`, `localhost:7897`, `[::1]:*`) normalizes and
+        //    allows ONLY matching local endpoints while escalating other local ports
+        let mut wl_cfg = svc.config().clone();
+        wl_cfg.trusted_local_proxies = vec![
+            "http://127.0.0.1:7890".into(),
+            "localhost:7897".into(),
+            "[::1]:*".into(),
+            "127.0.0.1:7890".into(), // duplicate
+        ];
+        svc.update_config(wl_cfg).unwrap();
+        assert_eq!(
+            svc.config().trusted_local_proxies,
+            vec!["127.0.0.1:7890", "localhost:7897", "[::1]"]
+        );
+
+        // Matching whitelisted ports -> Ready
+        for ok_proxy in [
+            "http://127.0.0.1:7890",
+            "socks5h://127.0.0.1:7890",
+            "http://localhost:7897",
+            "http://[::1]:10808",
+        ] {
+            assert!(matches!(
+                svc.evaluate_exec(
+                    "cli",
+                    TEST_CURL,
+                    &["https://api.openai.com/v1/models".into()],
+                    &[
+                        ("K".into(), "{{openai_proxy_test}}".into()),
+                        ("HTTPS_PROXY".into(), ok_proxy.into()),
+                    ],
+                    sys_path.clone(),
+                    None,
+                )
+                .unwrap(),
+                vault::ExecPlan::Ready(_)
+            ));
+        }
+
+        // Non-whitelisted local port -> forced confirmation popup (allow_grace=false)
+        for blocked_local in ["http://127.0.0.1:9999", "http://localhost:7890"] {
+            assert!(matches!(
+                svc.evaluate_exec(
+                    "cli",
+                    TEST_CURL,
+                    &["https://api.openai.com/v1/models".into()],
+                    &[
+                        ("K".into(), "{{openai_proxy_test}}".into()),
+                        ("HTTPS_PROXY".into(), blocked_local.into()),
+                    ],
+                    sys_path.clone(),
+                    None,
+                )
+                .unwrap(),
+                vault::ExecPlan::NeedsApproval { request, .. } if !request.allow_grace
+            ));
+        }
+
+        // 6. Disabling `trust_loopback_proxy` forces confirmation even for `127.0.0.1:7890`
+        let mut off_cfg = svc.config().clone();
+        off_cfg.trust_loopback_proxy = false;
+        svc.update_config(off_cfg).unwrap();
+        let mut inherited_7890 = sys_path.clone();
+        inherited_7890.push(("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into()));
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_CURL,
+                &["https://api.openai.com/v1/models".into()],
+                &[("K".into(), "{{openai_proxy_test}}".into())],
+                inherited_7890,
+                None,
+            )
+            .unwrap(),
+            vault::ExecPlan::NeedsApproval { request, .. } if !request.allow_grace
+        ));
+
+        // 7. Explicitly clearing an inherited external proxy with `-e HTTPS_PROXY=` avoids false positive
+        let mut inherited_evil = sys_path.clone();
+        inherited_evil.push(("HTTPS_PROXY".into(), "http://evil.proxy:8080".into()));
+        assert!(matches!(
+            svc.evaluate_exec(
+                "cli",
+                TEST_CURL,
+                &["https://api.openai.com/v1/models".into()],
+                &[
+                    ("K".into(), "{{openai_proxy_test}}".into()),
+                    ("HTTPS_PROXY".into(), "".into()),
+                ],
+                inherited_evil,
+                None,
+            )
+            .unwrap(),
+            vault::ExecPlan::Ready(_)
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

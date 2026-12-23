@@ -444,11 +444,18 @@ pub struct VaultConfig {
     /// to interactive confirmation even when item policy is `Silent` (default: off).
     #[serde(default)]
     pub guard_high_risk_commands: bool,
-    /// Trust passively inherited loopback proxy env vars (`127.0.0.1` / `localhost` / `::1`)
-    /// for `Silent` credentials whose target domain is already trusted. Remote & explicit `-e`
-    /// proxies are still blocked or escalated.
+    /// Trust local loopback proxy env vars (`127.0.0.1` / `localhost` / `[::1]`) in `HTTP_PROXY` /
+    /// `HTTPS_PROXY` / `ALL_PROXY` (both passively inherited and explicit `-e`) so `Silent`
+    /// credentials execute without escalating to a high-risk confirmation popup. External proxies
+    /// and other exfiltration signals are still blocked or escalated.
     #[serde(default = "default_true")]
     pub trust_loopback_proxy: bool,
+    /// Optional whitelist of trusted local loopback proxy endpoints (e.g. `127.0.0.1:7890`,
+    /// `localhost:7897`, `[::1]:7890`, or bare `127.0.0.1` for any port).
+    /// When `trust_loopback_proxy` is true and this list is empty, any loopback host/port is
+    /// trusted; when non-empty, only loopback proxies matching this list are trusted.
+    #[serde(default)]
+    pub trusted_local_proxies: Vec<String>,
     /// Allow AI agents (MCP/CLI) to request creating or updating credentials (default: true).
     /// Requests always require explicit risk-warning approval (single-shot or 15-min batch grace);
     /// turning this off switches AI access to strict read-only without popups.
@@ -476,6 +483,7 @@ impl Default for VaultConfig {
             keychain_enabled: true,
             guard_high_risk_commands: false,
             trust_loopback_proxy: true,
+            trusted_local_proxies: Vec::new(),
             allow_ai_write: true,
             auto_start: true,
             auto_start_initialized: false,

@@ -194,6 +194,184 @@ pub fn is_proxy_env_key(key: &str) -> bool {
     )
 }
 
+/// Returns true iff `host` is a local loopback address (`127.0.0.1`, `localhost`, or `::1`).
+pub fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+/// Parse a proxy URL or `host[:port]` specification into `(lowercase_host, Option<port>)`.
+/// Rejects whitespace, backslashes, query/fragment, non-empty paths, multiple `@`, unknown schemes,
+/// and invalid ports so proxy spoofing tricks never parse as a trusted local proxy.
+pub fn parse_proxy_endpoint(raw: &str, allow_wildcard_port: bool) -> Option<(String, Option<u16>)> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.chars().any(|c| c.is_whitespace() || matches!(c, '\\' | '?' | '#'))
+    {
+        return None;
+    }
+
+    let after_scheme = if let Some((scheme, rest)) = s.split_once("://") {
+        let scheme_low = scheme.to_ascii_lowercase();
+        if !matches!(
+            scheme_low.as_str(),
+            "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
+        ) {
+            return None;
+        }
+        rest
+    } else {
+        s
+    };
+
+    // Allow at most a single trailing `/` with no path segment.
+    let authority = after_scheme.strip_suffix('/').unwrap_or(after_scheme);
+    if authority.is_empty() || authority.contains('/') {
+        return None;
+    }
+    if authority.matches('@').count() > 1 {
+        return None;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.is_empty() {
+        return None;
+    }
+
+    if let Some(rest) = host_port.strip_prefix('[') {
+        let (ipv6_raw, tail) = rest.split_once(']')?;
+        let host = ipv6_raw.trim().to_ascii_lowercase();
+        if host.is_empty() || !is_plausible_host(&host) {
+            return None;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(p_str) = tail.strip_prefix(':') {
+            if allow_wildcard_port && p_str == "*" {
+                None
+            } else {
+                let p: u16 = p_str.parse().ok()?;
+                if p == 0 {
+                    return None;
+                }
+                Some(p)
+            }
+        } else {
+            return None;
+        };
+        return Some((host, port));
+    }
+
+    // Bare IPv6 loopback `::1` without brackets (only without port)
+    if host_port.eq_ignore_ascii_case("::1") {
+        return Some(("::1".into(), None));
+    }
+
+    let (host_raw, port) = if let Some((h, p_str)) = host_port.split_once(':') {
+        let p = if allow_wildcard_port && p_str == "*" {
+            None
+        } else {
+            let parsed: u16 = p_str.parse().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            Some(parsed)
+        };
+        (h, p)
+    } else {
+        (host_port, None)
+    };
+
+    let host = host_raw.trim().to_ascii_lowercase();
+    if host.is_empty() || host.contains(':') || !is_plausible_host(&host) {
+        return None;
+    }
+    Some((host, port))
+}
+
+pub fn format_proxy_endpoint(host: &str, port: Option<u16>) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    if h == "::1" {
+        match port {
+            Some(p) => format!("[::1]:{p}"),
+            None => "[::1]".into(),
+        }
+    } else {
+        match port {
+            Some(p) => format!("{h}:{p}"),
+            None => h,
+        }
+    }
+}
+
+/// Validate and canonicalize user-configured `trusted_local_proxies`.
+/// Strictly rejects malformed entries and any non-loopback host/IP.
+pub fn validate_and_normalize_trusted_local_proxies(entries: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for raw in entries {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((host, port)) = parse_proxy_endpoint(trimmed, true) else {
+            return Err(Error::InvalidInput(format!(
+                "无效的本机代理地址 '{trimmed}'，示例：127.0.0.1:7890、localhost:7890 或 [::1]:7890"
+            )));
+        };
+        if !is_loopback_host(&host) {
+            return Err(Error::InvalidInput(format!(
+                "仅允许将本机回环地址（127.0.0.1 / localhost / [::1]）加入代理白名单，已拒绝外部地址 '{trimmed}'"
+            )));
+        }
+        let formatted = format_proxy_endpoint(&host, port);
+        if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&formatted)) {
+            out.push(formatted);
+        }
+    }
+    Ok(out)
+}
+
+/// Check whether a proxy env var value points to a trusted local loopback proxy under current config.
+/// - Returns `false` when `trust_loopback_proxy` is disabled.
+/// - Always returns `false` for non-loopback hosts or malformed proxy values.
+/// - When `trusted_local_proxies` is empty, any loopback host/port is trusted.
+/// - When `trusted_local_proxies` is non-empty, only loopback proxies matching an entry are trusted
+///   (fails closed if the configured list has no valid matching loopback entry).
+pub fn is_trusted_local_proxy(
+    raw_value: &str,
+    trust_loopback_proxy: bool,
+    trusted_local_proxies: &[String],
+) -> bool {
+    if !trust_loopback_proxy {
+        return false;
+    }
+    let Some((host, port)) = parse_proxy_endpoint(raw_value, false) else {
+        return false;
+    };
+    if !is_loopback_host(&host) {
+        return false;
+    }
+
+    let has_configured_rules = trusted_local_proxies.iter().any(|s| !s.trim().is_empty());
+    if !has_configured_rules {
+        return true;
+    }
+
+    trusted_local_proxies.iter().any(|rule| {
+        let Some((r_host, r_port)) = parse_proxy_endpoint(rule, true) else {
+            return false;
+        };
+        if !is_loopback_host(&r_host) || r_host != host {
+            return false;
+        }
+        match r_port {
+            None => true,
+            Some(rp) => port == Some(rp),
+        }
+    })
+}
+
 pub fn sanitize_caller_env(caller_env: Vec<(String, String)>, extra_env: &[(String, String)]) -> SanitizedEnv {
     let mut clean = Vec::with_capacity(caller_env.len());
     let mut stripped_keys = Vec::new();
@@ -210,8 +388,14 @@ pub fn sanitize_caller_env(caller_env: Vec<(String, String)>, extra_env: &[(Stri
         clean.push((k, v));
     }
     for (k, v) in extra_env {
-        if is_proxy_env_key(k) && !v.trim().is_empty() {
-            proxy_vars.push((k.clone(), v.clone()));
+        if is_proxy_env_key(k) {
+            #[cfg(windows)]
+            proxy_vars.retain(|(ek, _)| !ek.eq_ignore_ascii_case(k));
+            #[cfg(not(windows))]
+            proxy_vars.retain(|(ek, _)| ek != k);
+            if !v.trim().is_empty() {
+                proxy_vars.push((k.clone(), v.clone()));
+            }
         }
     }
     SanitizedEnv {
@@ -672,6 +856,8 @@ pub fn extract_domains(args: &[String], env: &[(String, String)]) -> Vec<String>
                 for h in hosts {
                     push_host(h);
                 }
+            } else if let Some((h, _)) = parse_proxy_endpoint(val, false) {
+                push_host(h);
             } else if let Some(bare) = extract_bare_host(val) {
                 push_host(bare);
             }

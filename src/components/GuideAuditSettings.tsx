@@ -6,10 +6,12 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Terminal,
   Upload,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -460,6 +462,7 @@ export function SettingsView({
   onToast: (msg: string, sub?: string) => void;
 }) {
   const [shortcut, setShortcut] = useState(config.shortcut);
+  const [proxyInput, setProxyInput] = useState("");
   const [backupPass, setBackupPass] = useState("");
   const [restoreJson, setRestoreJson] = useState("");
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
@@ -635,9 +638,30 @@ export function SettingsView({
       const next = await api.updateConfig({ ...config, ...patch });
       onConfigSaved(next);
       onToast("设置已保存");
+      return true;
     } catch (e) {
       onToast("保存失败", String(e));
+      return false;
     }
+  };
+
+  const trustedProxies = config.trusted_local_proxies ?? [];
+
+  const handleAddTrustedProxy = async () => {
+    const raw = proxyInput.trim();
+    if (!raw) return;
+    const ok = await save({
+      trusted_local_proxies: [...trustedProxies, raw],
+    });
+    if (ok) {
+      setProxyInput("");
+    }
+  };
+
+  const handleRemoveTrustedProxy = async (entry: string) => {
+    await save({
+      trusted_local_proxies: trustedProxies.filter((x) => x !== entry),
+    });
   };
 
   const handleExport = async () => {
@@ -757,22 +781,86 @@ export function SettingsView({
               />
             </div>
 
-            <div className="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-line">
-              <div className="min-w-0">
-                <div className="text-base font-medium text-ink">
-                  信任本机回环代理
+            <div className="px-4 py-3.5 border-b border-line flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-base font-medium text-ink">
+                    信任本机回环代理
+                  </div>
+                  <div className="text-xs text-ink-2 mt-0.5 leading-relaxed">
+                    当 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 指向本机回环代理（127.0.0.1 / localhost / [::1]）时按凭据原策略放行，不再升级为高风险弹窗；外部代理或未命中白名单端口仍强制确认
+                  </div>
                 </div>
-                <div className="text-xs text-ink-2 mt-0.5 leading-relaxed">
-                  当终端存在本机代理（127.0.0.1 / localhost）时，已信任网站仍自动允许；远端代理一律拦截
-                </div>
+                <Switch
+                  checked={config.trust_loopback_proxy}
+                  onChange={(v) => save({ trust_loopback_proxy: v })}
+                  label=""
+                  size="sm"
+                  color="#3A3D44"
+                />
               </div>
-              <Switch
-                checked={config.trust_loopback_proxy}
-                onChange={(v) => save({ trust_loopback_proxy: v })}
-                label=""
-                size="sm"
-                color="#3A3D44"
-              />
+
+              {config.trust_loopback_proxy && (
+                <div className="pt-2.5 border-t border-line/60 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-medium text-ink-2">
+                      受信任本机代理白名单（可选）
+                    </span>
+                    <span className="text-xs text-ink-3">
+                      {trustedProxies.length === 0
+                        ? "留空默认允许全部本机回环端口"
+                        : `仅放行以下 ${trustedProxies.length} 个本机代理`}
+                    </span>
+                  </div>
+
+                  {trustedProxies.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {trustedProxies.map((entry) => (
+                        <span
+                          key={entry}
+                          className="inline-flex items-center gap-1 h-6 pl-2.5 pr-1.5 rounded-full bg-press text-xs font-mono text-ink"
+                        >
+                          <span>{entry}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTrustedProxy(entry)}
+                            aria-label={`移除 ${entry}`}
+                            className="size-4 rounded-full inline-flex items-center justify-center text-ink-3 hover:text-ink hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <label className="field h-8 flex-1 min-w-[200px] flex items-center px-3">
+                      <input
+                        value={proxyInput}
+                        onChange={(e) => setProxyInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddTrustedProxy();
+                          }
+                        }}
+                        placeholder="如 127.0.0.1:7890、localhost:7897 或 [::1]:7890"
+                        className="flex-1 min-w-0 bg-transparent outline-none font-mono text-xs text-ink placeholder:text-ink-3"
+                      />
+                    </label>
+                    <GlassButton
+                      size="sm"
+                      disabled={!proxyInput.trim()}
+                      icon={<Plus className="size-3.5" />}
+                      iconPosition="start"
+                      onClick={handleAddTrustedProxy}
+                    >
+                      添加
+                    </GlassButton>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-line">

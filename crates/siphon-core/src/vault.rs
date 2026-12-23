@@ -21,7 +21,9 @@ use crate::model::{
 use crate::policy::{
     DomainCheck, Placeholder, check_domain_whitelist, dangerous_client_flags, extract_domains,
     extract_placeholders, has_backslash_url_authority, high_risk_command_reason,
-    is_dangerous_env_key, resolve_and_check_executable, resolve_field, sanitize_caller_env,
+    is_dangerous_env_key, is_loopback_host, is_proxy_env_key, is_trusted_local_proxy,
+    parse_proxy_endpoint, resolve_and_check_executable, resolve_field, sanitize_caller_env,
+    validate_and_normalize_trusted_local_proxies,
 };
 use crate::redact::{RedactTarget, Redactor, base64_decode, base64_encode};
 use crate::totp::generate_totp;
@@ -211,7 +213,9 @@ impl VaultService {
         &self.config
     }
 
-    pub fn update_config(&mut self, cfg: VaultConfig) -> Result<()> {
+    pub fn update_config(&mut self, mut cfg: VaultConfig) -> Result<()> {
+        cfg.trusted_local_proxies =
+            validate_and_normalize_trusted_local_proxies(&cfg.trusted_local_proxies)?;
         self.store.set_config(&cfg)?;
         if !cfg.allow_ai_write {
             if let Some(ref mut st) = self.state {
@@ -463,6 +467,7 @@ impl VaultService {
         self.check_idle_lock();
         let guard_high_risk = self.config.guard_high_risk_commands;
         let trust_loopback_proxy = self.config.trust_loopback_proxy;
+        let trusted_local_proxies = self.config.trusted_local_proxies.clone();
         let st = self.state.as_mut().ok_or(Error::Locked)?;
         st.last_activity = Instant::now();
         let now = now_unix();
@@ -472,29 +477,42 @@ impl VaultService {
         domain_args.push(program.to_string());
         domain_args.extend(args.iter().cloned());
 
-        // F-01: Distinguish explicit `-e` proxies & remote proxies from passively inherited
-        // loopback proxies (e.g. local Clash/Surge on 127.0.0.1). NO_PROXY is excluded because
-        // it only configures direct-connect bypass lists and never diverts traffic to a proxy.
-        let explicit_proxy_keys: Vec<&str> = env
+        // F-01: Distinguish trusted local loopback proxies (e.g. Clash/Surge on 127.0.0.1:7890,
+        // localhost, or [::1]) from untrusted local ports and external third-party proxies.
+        // NO_PROXY is excluded by `is_proxy_env_key` because it only configures direct-connect
+        // bypass lists and never diverts traffic to a proxy.
+        let mut combined_env_for_domains: Vec<(String, String)> = env
             .iter()
-            .filter(|(k, v)| !v.trim().is_empty() && crate::policy::is_proxy_env_key(k))
-            .map(|(k, _)| k.as_str())
+            .filter(|(k, v)| {
+                !(is_proxy_env_key(k)
+                    && !v.trim().is_empty()
+                    && parse_proxy_endpoint(v, false).is_some_and(|(h, _)| is_loopback_host(&h)))
+            })
+            .cloned()
             .collect();
-
-        let mut combined_env_for_domains: Vec<(String, String)> = env.to_vec();
-        let mut remote_proxy_keys: Vec<String> = Vec::new();
-        let mut inherited_loopback_proxy_keys: Vec<String> = Vec::new();
+        let mut untrusted_remote_proxy_keys: Vec<String> = Vec::new();
+        let mut untrusted_loopback_proxy_keys: Vec<String> = Vec::new();
         for (pk, pv) in &sanitized.proxy_vars {
-            let hosts = extract_domains(&[], &[(pk.clone(), pv.clone())]);
-            let all_loopback = !hosts.is_empty()
-                && hosts
+            if is_trusted_local_proxy(pv, trust_loopback_proxy, &trusted_local_proxies) {
+                continue;
+            }
+            let is_loopback =
+                parse_proxy_endpoint(pv, false).is_some_and(|(h, _)| is_loopback_host(&h));
+            if is_loopback {
+                if !untrusted_loopback_proxy_keys
                     .iter()
-                    .all(|h| matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1"));
-            if !all_loopback {
+                    .any(|k| k.eq_ignore_ascii_case(pk))
+                {
+                    untrusted_loopback_proxy_keys.push(pk.clone());
+                }
+            } else {
                 combined_env_for_domains.push((pk.clone(), pv.clone()));
-                remote_proxy_keys.push(pk.clone());
-            } else if !explicit_proxy_keys.iter().any(|ek| ek.eq_ignore_ascii_case(pk)) {
-                inherited_loopback_proxy_keys.push(pk.clone());
+                if !untrusted_remote_proxy_keys
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(pk))
+                {
+                    untrusted_remote_proxy_keys.push(pk.clone());
+                }
             }
         }
 
@@ -550,24 +568,30 @@ impl VaultService {
                 forced_reasons.push(format!("非受信系统目录可执行文件 ({p_disp})，禁止静默放行"));
             }
         }
-        if !explicit_proxy_keys.is_empty() || !remote_proxy_keys.is_empty() {
-            let mut keys: Vec<&str> = explicit_proxy_keys.clone();
-            for k in &remote_proxy_keys {
-                if !keys.iter().any(|x| x.eq_ignore_ascii_case(k)) {
-                    keys.push(k.as_str());
-                }
-            }
+        if !untrusted_remote_proxy_keys.is_empty() {
             forced_reasons.push(format!(
-                "检测到代理环境变量 ({})，可能将流量转发至第三方代理",
-                keys.join(", ")
+                "检测到外部代理环境变量 ({})，可能将流量转发至第三方代理",
+                untrusted_remote_proxy_keys.join(", ")
             ));
+        }
+        if !untrusted_loopback_proxy_keys.is_empty() {
+            if !trust_loopback_proxy {
+                forced_reasons.push(format!(
+                    "检测到本机回环代理 ({})，当前未开启「信任本机回环代理」，需确认后放行",
+                    untrusted_loopback_proxy_keys.join(", ")
+                ));
+            } else {
+                forced_reasons.push(format!(
+                    "检测到未在白名单中的本机代理 ({})，需确认后放行",
+                    untrusted_loopback_proxy_keys.join(", ")
+                ));
+            }
         }
 
         let mut involved_handles = Vec::new();
         let mut confirm_handles = Vec::new();
         let mut tofu_handles = Vec::new();
         let mut unknown_host_any = false;
-        let mut any_has_domain_whitelist = false;
 
         for ph in &placeholders {
             let record_opt = st
@@ -600,9 +624,6 @@ impl VaultService {
                 }
             }
 
-            if !record.meta.allowed_domains.is_empty() {
-                any_has_domain_whitelist = true;
-            }
             let domain_check = match check_domain_whitelist(&record.meta.allowed_domains, &target_domains, &ph.handle) {
                 Ok(c) => c,
                 Err(e) => {
@@ -618,20 +639,6 @@ impl VaultService {
                     "'{}' 配置了域名白名单 ({})，但命令中未检测到显式目标域名",
                     ph.handle,
                     record.meta.allowed_domains.join(", ")
-                ));
-            }
-
-            // Passively inherited loopback proxies (127.0.0.1 / localhost / ::1) do NOT interrupt
-            // trusted domains when `trust_loopback_proxy` is enabled (default).
-            let loopback_on_restricted = !trust_loopback_proxy
-                && any_has_domain_whitelist
-                && !inherited_loopback_proxy_keys.is_empty();
-            if loopback_on_restricted
-                && !forced_reasons.iter().any(|r| r.contains("本机回环代理"))
-            {
-                forced_reasons.push(format!(
-                    "检测到本机回环代理 ({})，当前条目配置了网站限制，需确认后放行",
-                    inherited_loopback_proxy_keys.join(", ")
                 ));
             }
 

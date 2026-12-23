@@ -873,8 +873,8 @@ pub fn update_config(
     config.auto_start_initialized = old_auto_start_init;
 
     let mut svc = lock_vault_state(&state)?;
-    svc.update_config(config.clone()).map_err(|e| e.to_string())?;
-    Ok(config)
+    svc.update_config(config).map_err(|e| e.to_string())?;
+    Ok(svc.config().clone())
 }
 
 #[tauri::command]
