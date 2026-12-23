@@ -44,8 +44,7 @@ pub struct ApprovalRequest {
     /// F-11: False for high-risk commands, untrusted paths, proxy overrides, dangerous flags,
     /// unknown target hosts, or AI write domain/policy privilege escalations.
     pub allow_grace: bool,
-    /// Non-empty when a `Silent` credential with empty `allowed_domains` makes its first request
-    /// to these domain(s) (TOFU). Confirming "Trust domain" persists them into `allowed_domains`.
+    /// Deprecated (always empty): `allowed_domains` is never auto-populated from command execution.
     pub tofu_domains: Vec<String>,
     /// True when `kind == "ai_write"` and AI passed plaintext secret values (shows explicit risk warning).
     pub has_ai_plaintext: bool,
@@ -119,8 +118,6 @@ pub struct PendingExec {
     placeholders: Vec<Placeholder>,
     involved_handles: Vec<String>,
     confirm_handles: Vec<String>,
-    tofu_handles: Vec<String>,
-    tofu_domains: Vec<String>,
     allow_grace: bool,
 }
 
@@ -590,10 +587,15 @@ impl VaultService {
 
         let mut involved_handles = Vec::new();
         let mut confirm_handles = Vec::new();
-        let mut tofu_handles = Vec::new();
         let mut unknown_host_any = false;
 
         for ph in &placeholders {
+            // Policy, expiry, and domain checks are per-credential (handle). Deduplicate here so
+            // referencing multiple fields of the same handle (e.g. `.host` and `.port`) never
+            // emits duplicate risk warnings or redundant checks.
+            if involved_handles.contains(&ph.handle) {
+                continue;
+            }
             let record_opt = st
                 .records
                 .iter()
@@ -624,6 +626,8 @@ impl VaultService {
                 }
             }
 
+            // Domain whitelist check ONLY applies when `allowed_domains` was explicitly configured.
+            // Empty `allowed_domains` allows all websites and is NEVER auto-populated from commands.
             let domain_check = match check_domain_whitelist(&record.meta.allowed_domains, &target_domains, &ph.handle) {
                 Ok(c) => c,
                 Err(e) => {
@@ -635,26 +639,19 @@ impl VaultService {
             let unknown_host = domain_check == DomainCheck::UnknownHostNeedsApproval;
             if unknown_host {
                 unknown_host_any = true;
-                forced_reasons.push(format!(
+                let msg = format!(
                     "'{}' 配置了域名白名单 ({})，但命令中未检测到显式目标域名",
                     ph.handle,
                     record.meta.allowed_domains.join(", ")
-                ));
-            }
-
-            // P1 TOFU: First time a `Silent` credential with empty `allowed_domains` accesses an
-            // explicit target domain, ask once so user can trust & persist that domain forever.
-            let needs_tofu = record.ai_policy == AiPolicy::Silent
-                && record.meta.allowed_domains.is_empty()
-                && !target_domains.is_empty();
-            if needs_tofu && !tofu_handles.contains(&ph.handle) {
-                tofu_handles.push(ph.handle.clone());
+                );
+                if !forced_reasons.contains(&msg) {
+                    forced_reasons.push(msg);
+                }
             }
 
             let forced = unknown_host || !forced_reasons.is_empty();
-            if record.ai_policy == AiPolicy::Confirm || needs_tofu || forced {
+            if record.ai_policy == AiPolicy::Confirm || forced {
                 let in_grace = !forced
-                    && !needs_tofu
                     && st
                         .grace_until
                         .get(&ph.handle)
@@ -663,17 +660,10 @@ impl VaultService {
                     confirm_handles.push(ph.handle.clone());
                 }
             }
-            if !involved_handles.contains(&ph.handle) {
-                involved_handles.push(ph.handle.clone());
-            }
+            involved_handles.push(ph.handle.clone());
         }
 
         let allow_grace = forced_reasons.is_empty() && !unknown_host_any;
-        let tofu_domains = if allow_grace && !tofu_handles.is_empty() {
-            target_domains.clone()
-        } else {
-            Vec::new()
-        };
 
         if !confirm_handles.is_empty() {
             let Some(handler) = self.approval_handler.clone() else {
@@ -683,13 +673,14 @@ impl VaultService {
                     confirm_handles.join(", ")
                 )));
             };
-            let reason = if !forced_reasons.is_empty() {
-                forced_reasons.join("；")
-            } else if !tofu_domains.is_empty() {
-                format!(
-                    "首次访问 {}，点击信任后将自动记住，后续相同域名只会提醒这一次、不再询问",
-                    tofu_domains.join(", ")
-                )
+            let mut deduped_reasons: Vec<String> = Vec::with_capacity(forced_reasons.len());
+            for r in &forced_reasons {
+                if !deduped_reasons.contains(r) {
+                    deduped_reasons.push(r.clone());
+                }
+            }
+            let reason = if !deduped_reasons.is_empty() {
+                deduped_reasons.join("；")
             } else {
                 "条目策略要求人工确认".into()
             };
@@ -701,7 +692,7 @@ impl VaultService {
                 target_domains,
                 reason,
                 allow_grace,
-                tofu_domains: tofu_domains.clone(),
+                tofu_domains: Vec::new(),
                 has_ai_plaintext: false,
                 write_details: Vec::new(),
                 grace_minutes: 10,
@@ -718,8 +709,6 @@ impl VaultService {
                 placeholders,
                 involved_handles,
                 confirm_handles,
-                tofu_handles,
-                tofu_domains,
                 allow_grace,
             };
             return Ok(ExecPlan::NeedsApproval {
@@ -818,49 +807,8 @@ impl VaultService {
                 }
             }
             ApprovalDecision::TrustDomainsAndAllow => {
-                // P1 TOFU: Persist trusted domain(s) into `allowed_domains` ONLY when `allow_grace == true`.
-                if pending.allow_grace && !pending.tofu_domains.is_empty() {
-                    self.check_idle_lock();
-                    if let Some(st) = self.state.as_mut() {
-                        let dek = st.dek.clone();
-                        let snapshot = st.records.clone();
-                        let targets: Vec<String> = snapshot
-                            .iter()
-                            .filter(|r| {
-                                r.meta
-                                    .handle
-                                    .as_deref()
-                                    .is_some_and(|h| pending.tofu_handles.iter().any(|c| c == h))
-                            })
-                            .map(|r| r.id.clone())
-                            .collect();
-                        for id in targets {
-                            if let Ok(mut detail) = self.store.get_detail(&dek, &id) {
-                                for d in &pending.tofu_domains {
-                                    if !detail.record.meta.allowed_domains.iter().any(|x| x.eq_ignore_ascii_case(d)) {
-                                        detail.record.meta.allowed_domains.push(d.clone());
-                                    }
-                                }
-                                let input = ItemInput {
-                                    id: Some(detail.record.id),
-                                    category: detail.record.category,
-                                    lifecycle: detail.record.lifecycle,
-                                    expires_at: detail.record.expires_at,
-                                    ai_visible: detail.record.ai_visible,
-                                    ai_policy: detail.record.ai_policy,
-                                    meta: detail.record.meta,
-                                    secret: detail.secret,
-                                    blob_uploads: Vec::new(),
-                                };
-                                if let Ok(updated) = self.store.upsert_item(&dek, input, &st.records) {
-                                    if let Some(slot) = st.records.iter_mut().find(|r| r.id == updated.id) {
-                                        *slot = updated;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // Disabled: never auto-populate `allowed_domains` from command execution.
+                // Domain whitelists are strictly configured manually by the user in Siphon UI.
             }
         }
 

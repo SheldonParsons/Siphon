@@ -49,8 +49,6 @@ export function ApprovalView() {
   const isAiWrite = req?.kind === "ai_write";
   const unknownHost = req ? req.target_domains.length === 0 : false;
   const allowGrace = Boolean(req?.allow_grace);
-  const tofuDomains = req?.tofu_domains ?? [];
-  const isTofu = !isAiWrite && allowGrace && tofuDomains.length > 0;
   const graceMinutes = req?.grace_minutes || (isAiWrite ? 15 : 10);
   const sourceName =
     req?.source?.startsWith("mcp")
@@ -207,9 +205,7 @@ export function ApprovalView() {
             ? "需仔细核对"
             : !allowGrace
               ? "高风险命令"
-              : isTofu
-                ? "首次访问网站"
-                : "需要确认"}
+              : "需要确认"}
         </span>
       </div>
 
@@ -218,22 +214,13 @@ export function ApprovalView() {
         {req ? renderCmd(req.command_summary) : "正在读取请求…"}
       </div>
 
-      {/* Target site verification / TOFU guidance */}
+      {/* Target site verification / risk guidance */}
       <div className="mx-6 mt-3 flex items-start gap-2 text-[13px] shrink-0">
         {unknownHost ? (
           <>
             <AlertTriangle className="size-4 text-warn shrink-0 mt-0.5" />
             <span className="text-ink-2 leading-snug">
               {req?.reason || "未检测到目标网站，请确认上面的完整命令"}
-            </span>
-          </>
-        ) : isTofu ? (
-          <>
-            <AlertTriangle className="size-4 text-warn shrink-0 mt-0.5" />
-            <span className="text-ink-2 leading-snug">
-              首次访问{" "}
-              <span className="font-mono text-ink">{tofuDomains.join(", ")}</span>
-              ，点击信任后将自动记住，后续相同网站只会提醒这一次、不再询问。
             </span>
           </>
         ) : !allowGrace ? (
@@ -247,17 +234,16 @@ export function ApprovalView() {
           <>
             <Check className="size-4 text-ok shrink-0 mt-0.5" strokeWidth={2.2} />
             <span className="text-ink-2 leading-snug truncate">
-              发送到{" "}
+              目标网站：
               <span className="font-mono text-ink">
                 {req?.target_domains.join(", ")}
               </span>
-              ，在允许列表中
             </span>
           </>
         )}
       </div>
 
-      {/* Actions (F-11: hide grace/always/trust buttons when allow_grace is false) */}
+      {/* Actions (F-11: hide grace/always buttons when allow_grace is false) */}
       <div className="px-6 pt-4 pb-3 flex items-center gap-2 shrink-0">
         <GlassButton
           size="sm"
@@ -268,56 +254,33 @@ export function ApprovalView() {
           拒绝
         </GlassButton>
         <span className="flex-1" />
-        {isTofu ? (
+        {allowGrace && (
           <>
             <GlassButton
               size="sm"
               disabled={submitting}
-              onClick={() => decide("allow_once")}
+              onClick={() => decide("allow_10m")}
             >
-              仅允许这一次
+              {graceMinutes} 分钟内
             </GlassButton>
             <GlassButton
-              material="tinted"
               size="sm"
               disabled={submitting}
-              onClick={() => decide("trust_domains")}
-              className={PRIMARY_BTN_CLS}
+              onClick={() => decide("allow_always")}
             >
-              信任该网站并以后静默放行
-            </GlassButton>
-          </>
-        ) : (
-          <>
-            {allowGrace && (
-              <>
-                <GlassButton
-                  size="sm"
-                  disabled={submitting}
-                  onClick={() => decide("allow_10m")}
-                >
-                  {graceMinutes} 分钟内
-                </GlassButton>
-                <GlassButton
-                  size="sm"
-                  disabled={submitting}
-                  onClick={() => decide("allow_always")}
-                >
-                  永久自动允许
-                </GlassButton>
-              </>
-            )}
-            <GlassButton
-              material="tinted"
-              size="sm"
-              disabled={submitting}
-              onClick={() => decide("allow_once")}
-              className={PRIMARY_BTN_CLS}
-            >
-              允许这一次
+              永久自动允许
             </GlassButton>
           </>
         )}
+        <GlassButton
+          material="tinted"
+          size="sm"
+          disabled={submitting}
+          onClick={() => decide("allow_once")}
+          className={PRIMARY_BTN_CLS}
+        >
+          允许这一次
+        </GlassButton>
       </div>
 
       {/* Footer note (F-06: explicitly no Enter-to-approve) */}

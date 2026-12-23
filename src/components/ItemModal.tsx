@@ -2693,7 +2693,7 @@ export function ItemModal({
                             />
                           </label>
                           <div className="text-xs text-ink-3 mt-1.5 leading-relaxed">
-                            其他网站的请求会被拦截，多个用逗号隔开。
+                            留空默认允许所有网站（不会自动回填）；手动填写后，发往其他网站的请求会被拦截，多个用逗号隔开。
                           </div>
                         </div>
                       </div>

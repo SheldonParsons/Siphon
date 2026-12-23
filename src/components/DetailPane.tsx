@@ -1484,8 +1484,8 @@ export function DetailPane({
                   </div>
                   <div className="text-xs text-ink-3 mt-2">
                     {meta.allowed_domains.length === 0
-                      ? "暂未限制网站，建议添加目标网站以防误发。"
-                      : "如果 AI 想把密钥发往其他网站，会被直接拦截。"}
+                      ? "留空默认允许所有网站，不会自动回填；仅在手动添加后启用域名白名单拦截。"
+                      : "仅允许发往上述网站；发往其他网站或命令未显式包含域名时会被拦截或要求确认。"}
                   </div>
                 </div>
 

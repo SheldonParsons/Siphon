@@ -162,7 +162,7 @@ jobs:
           latest_base = f"{base_url}/{prefix}/latest"
 
           os.makedirs("publish/releases", exist_ok=True)
-          os.makedirs("publish/latest", exist_ok=True)
+          latest_copy_map = {}
 
           def sha256_file(path):
               h = hashlib.sha256()
@@ -187,7 +187,7 @@ jobs:
                   "sha256": sha256_file(src),
               }
               if latest_name:
-                  shutil.copy2(src, os.path.join("publish/latest", latest_name))
+                  latest_copy_map[latest_name] = fname
                   entry["latest_url"] = f"{latest_base}/{latest_name}"
               return entry
 
@@ -237,8 +237,10 @@ jobs:
           }
           with open("publish/latest-downloads.json", "w", encoding="utf-8") as f:
               json.dump(latest_downloads, f, indent=2)
+          with open("publish/latest-copy-map.json", "w", encoding="utf-8") as f:
+              json.dump(latest_copy_map, f, indent=2)
 
-          print("Generated publish/latest.json and publish/latest-downloads.json")
+          print("Generated publish/latest.json, publish/latest-downloads.json and latest-copy-map.json", flush=True)
           PY
 
       - name: Install Aliyun OSS Python SDK (oss2)
@@ -248,13 +250,18 @@ jobs:
         env:
           TAG: ${{ needs.build-release.outputs.release_tag }}
           OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_UPLOAD_ENDPOINT: ${{ secrets.OSS_UPLOAD_ENDPOINT }}
           OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
           OSS_PREFIX: ${{ vars.OSS_PREFIX || 'siphon' }}
         run: |
-          python3 - <<'PY'
-          import json, os, sys
+          python3 -u - <<'PY'
+          import concurrent.futures
+          import json
+          import os
+          import sys
+          import time
           import oss2
 
           with open("publish/latest.json", "r", encoding="utf-8") as f:
@@ -263,29 +270,105 @@ jobs:
           if missing:
               sys.exit(f"Missing updater platforms in latest.json: {missing}")
 
-          endpoint = os.environ["OSS_ENDPOINT"].strip()
+          with open("publish/latest-copy-map.json", "r", encoding="utf-8") as f:
+              latest_copy_map = json.load(f)
+
+          endpoint = (os.environ.get("OSS_UPLOAD_ENDPOINT") or os.environ["OSS_ENDPOINT"]).strip()
           if not endpoint.startswith("http://") and not endpoint.startswith("https://"):
               endpoint = "https://" + endpoint
           auth = oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"])
-          bucket = oss2.Bucket(auth, endpoint, os.environ["OSS_BUCKET"])
+          bucket = oss2.Bucket(auth, endpoint, os.environ["OSS_BUCKET"], connect_timeout=30)
           prefix = os.environ.get("OSS_PREFIX", "siphon").strip("/")
           tag = os.environ["TAG"]
 
+          store_dir = "/tmp/oss-resumable"
+          os.makedirs(store_dir, exist_ok=True)
+          multipart_threshold = 2 * 1024 * 1024  # 2 MiB
+          part_size = 2 * 1024 * 1024            # 2 MiB per part
+
+          print(f"Uploading to bucket={bucket.bucket_name} via endpoint={endpoint}", flush=True)
+
+          def with_retry(label, fn, retries=3):
+              for attempt in range(1, retries + 1):
+                  try:
+                      return fn()
+                  except Exception as exc:
+                      if attempt == retries:
+                          raise
+                      wait = 2 ** attempt
+                      print(f"[retry {attempt}/{retries - 1}] {label} failed ({exc}), retrying in {wait}s...", flush=True)
+                      time.sleep(wait)
+
           def upload(local_path, key, headers):
-              res = bucket.put_object_from_file(key, local_path, headers=headers)
-              if res.status != 200:
-                  sys.exit(f"OSS upload failed for {key}: HTTP {res.status}")
-              print(f"Uploaded {local_path} -> oss://{bucket.bucket_name}/{key} ({os.path.getsize(local_path)} bytes)")
+              size = os.path.getsize(local_path)
+              t0 = time.monotonic()
+              print(f"-> Start {local_path} ({size / 1048576:.2f} MiB) -> {key}", flush=True)
 
-          # 1. Immutable versioned release artifacts (long-lived CDN cache)
+              def do_put():
+                  if size >= multipart_threshold:
+                      res = oss2.resumable_upload(
+                          bucket,
+                          key,
+                          local_path,
+                          store=oss2.ResumableStore(root=store_dir),
+                          multipart_threshold=multipart_threshold,
+                          part_size=part_size,
+                          num_threads=4,
+                          headers=headers,
+                      )
+                  else:
+                      res = bucket.put_object_from_file(key, local_path, headers=headers)
+                  if res.status not in (200, 201):
+                      raise RuntimeError(f"HTTP {res.status}")
+                  return res
+
+              with_retry(key, do_put)
+              dt = max(time.monotonic() - t0, 0.001)
+              rate_kb = (size / 1024.0) / dt
+              print(f"<- Done  {key} ({size} bytes in {dt:.1f}s, {rate_kb:.0f} KiB/s)", flush=True)
+
+          def server_copy(src_key, dst_key, headers):
+              t0 = time.monotonic()
+
+              def do_copy():
+                  res = bucket.copy_object(bucket.bucket_name, src_key, dst_key, headers=headers)
+                  if res.status not in (200, 201):
+                      raise RuntimeError(f"HTTP {res.status}")
+                  return res
+
+              with_retry(f"copy {src_key} -> {dst_key}", do_copy)
+              dt = time.monotonic() - t0
+              print(f"<- Copied oss://{bucket.bucket_name}/{src_key} -> {dst_key} ({dt:.2f}s, server-side)", flush=True)
+
+          # 1. Immutable versioned release artifacts (parallel multipart upload, long-lived CDN cache)
           rel_headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-          for fname in sorted(os.listdir("publish/releases")):
-              upload(os.path.join("publish/releases", fname), f"{prefix}/releases/{tag}/{fname}", rel_headers)
+          rel_files = sorted(os.listdir("publish/releases"))
+          t_all = time.monotonic()
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              futures = [
+                  pool.submit(
+                      upload,
+                      os.path.join("publish/releases", fname),
+                      f"{prefix}/releases/{tag}/{fname}",
+                      rel_headers,
+                  )
+                  for fname in rel_files
+              ]
+              for fut in concurrent.futures.as_completed(futures):
+                  fut.result()
 
-          # 2. Fixed-URL latest installers for direct download buttons (no-cache)
-          nocache = {"Cache-Control": "no-cache, no-store, must-revalidate"}
-          for fname in sorted(os.listdir("publish/latest")):
-              upload(os.path.join("publish/latest", fname), f"{prefix}/latest/{fname}", nocache)
+          # 2. Fixed-URL latest installers via OSS server-side copy (0 cross-Pacific upload traffic)
+          copy_headers = {
+              "x-oss-metadata-directive": "REPLACE",
+              "Cache-Control": "no-cache, no-store, must-revalidate",
+              "Content-Type": "application/octet-stream",
+          }
+          for latest_name, rel_fname in sorted(latest_copy_map.items()):
+              server_copy(
+                  f"{prefix}/releases/{tag}/{rel_fname}",
+                  f"{prefix}/latest/{latest_name}",
+                  copy_headers,
+              )
 
           # 3. Tauri updater manifest & Nexofolio unified latest download manifest (no-cache)
           json_headers = {
@@ -294,4 +377,5 @@ jobs:
           }
           upload("publish/latest.json", f"{prefix}/latest.json", json_headers)
           upload("publish/latest-downloads.json", f"{prefix}/latest-downloads.json", json_headers)
+          print(f"All OSS artifacts published in {time.monotonic() - t_all:.1f}s.", flush=True)
           PY
